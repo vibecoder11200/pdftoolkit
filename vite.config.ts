@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
@@ -152,6 +152,18 @@ export default defineConfig({
             `$1${DESKTOP_CSP}$2`,
           );
         },
+      },
+    },
+    {
+      // GitHub Pages SPA fallback: without a 404.html, a cold deep link
+      // (/pdftoolkit/tools/merge) shows the Pages 404 page. Emit a copy of
+      // the BUILT index.html so any unknown path boots the router (Pages
+      // keeps the 404 status code; the app renders normally).
+      name: 'emit-404-fallback',
+      apply: 'build',
+      closeBundle() {
+        const dist = fileURLToPath(new URL('./dist/', import.meta.url));
+        writeFileSync(`${dist}404.html`, readFileSync(`${dist}index.html`));
       },
     },
     {

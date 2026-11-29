@@ -533,6 +533,10 @@ This project is indexed by GitNexus as **pdftoolkit** (5352 symbols, 13824 relat
 - Site: https://vibecoder11200.github.io/pdftoolkit/ — deployed from `main` by
   `.github/workflows/pages.yml` (`build_type=workflow`). PRs build but never
   deploy; the nightly job only runs the 100MB matrix.
+- SPA deep links: `vite.config.ts` plugin `emit-404-fallback` copies the built
+  `index.html` to `dist/404.html`, so Pages serves the app (status stays 404)
+  for cold paths like `/pdftoolkit/tools/merge`. `tests/spa-fallback.spec.ts`
+  pins the copy when `dist/` exists.
 - If deploy fails at `configure-pages` with "Resource not accessible by
   integration" on a fresh repo, enable Pages once with the user token:
   `gh api -X POST repos/<owner>/pdftoolkit/pages -f build_type=workflow`.
