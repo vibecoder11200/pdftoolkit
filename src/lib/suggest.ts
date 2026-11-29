@@ -52,7 +52,14 @@ const PDF_EXT = /\.pdf$/i;
 export function isEncryptedError(err: unknown): boolean {
   return (
     err instanceof Error &&
-    (err.name === 'EncryptedPDFError' || /encrypted/i.test(err.message))
+    (err.name === 'EncryptedPDFError' ||
+      // v0.13: the engine's typed refusal for a non-empty USER password;
+      // its message also contains "encrypted" (two-layer matcher safety).
+      err.name === 'PdfLockedError' ||
+      // pdf.js throws PasswordException from main-thread probes (compare /
+      // blank-pages) — same user-facing outcome as the engine refusal.
+      err.name === 'PasswordException' ||
+      /encrypted/i.test(err.message))
   );
 }
 

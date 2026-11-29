@@ -74,5 +74,8 @@
     "url": "git+https://github.com/vibecoder11200/pdftoolkit.git"
   },
   "license": "MIT",
-  "homepage": "https://vibecoder11200.github.io/pdftoolkit/"
+  "homepage": "https://vibecoder11200.github.io/pdftoolkit/",
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
 }

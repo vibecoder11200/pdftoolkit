@@ -13,6 +13,7 @@
 // Namespace imports: asn1js/pkijs ESM builds ship named exports only.
 import * as asn1js from 'asn1js';
 import { toArrayBuffer } from '../lib/buffers';
+import { loadDoc } from './pdf-lib';
 import * as pkijs from 'pkijs';
 
 /** Wrong password (PKCS#12 MAC failure) — keep the file, wipe password, retry. */
@@ -308,7 +309,7 @@ function placeholderHexLen(certs: pkijs.Certificate[], key: { keyType: string; k
 async function makePlaceholderDoc(pdfBytes: Uint8Array, hexLen: number): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   const { addSignaturePlaceholder } = await import('js-pdf-signer');
-  const doc = await pdfLib.PDFDocument.load(pdfBytes.slice());
+  const doc = await loadDoc(pdfBytes);
   const form = doc.getForm();
   if (form.getFields().some((f) => f instanceof pdfLib.PDFSignature)) {
     const err = new Error('already-signed');

@@ -40,7 +40,7 @@ test('diagnostics desktop: repair -> one directory pick, session-writer delivery
     .toBe(1);
 
   const calls = await readCalls(page);
-  expect(calls.filter((c) => c.cmd === 'plugin:dialog|open').length).toBe(1);
+  expect(calls.filter((c) => c.cmd === 'save_session_begin').length).toBe(1);
   expect(calls.filter((c) => c.cmd.startsWith('plugin:fs|')).length).toBe(0);
   const writes = calls.filter((c) => c.cmd === 'save_session_write');
   expect(writes.length).toBe(1);

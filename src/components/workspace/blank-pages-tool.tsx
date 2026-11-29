@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapLoadError } from '../../lib/load-error';
 import { useTranslation } from 'react-i18next';
 import { takePendingFiles } from '../../lib/handoff';
 import { getPageCount, getVisualTextItems, renderPageToCanvas } from '../../engine/pdfjs';
@@ -86,7 +87,7 @@ export function BlankPagesTool() {
       } catch (e) {
         if (genRef.current !== gen) return;
         setProbeError(
-          engineErrorDetail(e, t('blank.err_load'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => {
+          engineErrorDetail(e, mapLoadError(e, t, 'blank.err_load'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => {
             void makeSrc(src.file);
           }),
         );
@@ -119,7 +120,7 @@ export function BlankPagesTool() {
           detectCanvas.height = Math.max(1, Math.round(size.height * scale));
           await renderPageToCanvas(src.bytes, p, detectCanvas, scale);
           if (genRef.current !== genAtStart) return;
-          const ctx = detectCanvas.getContext('2d');
+          const ctx = detectCanvas.getContext('2d', { willReadFrequently: true });
           const img = ctx ? ctx.getImageData(0, 0, detectCanvas.width, detectCanvas.height) : null;
           const stats = img ? analyzeInk(img) : { inkRatio: 0, stddev: 0 };
           found.push({ page: p, verdict: classifyBlank(stats, clamped), ink: stats.inkRatio });
@@ -139,7 +140,7 @@ export function BlankPagesTool() {
       setProgress({ value: 100, label: t('blank.progress_done', { blanks: found.filter((v) => v.verdict === 'blank').length }) });
     } catch (e) {
       if (genRef.current !== genAtStart) return;
-      setError(engineErrorDetail(e, t('blank.err_generic'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => void detect()));
+      setError(engineErrorDetail(e, mapLoadError(e, t, 'blank.err_generic'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => void detect()));
     } finally {
       setBusy(false);
     }
@@ -157,7 +158,7 @@ export function BlankPagesTool() {
       setProgress({ value: 100, label: t('blank.removed_done', { kept: count - selected.size }) });
     } catch (e) {
       if (genRef.current !== genAtStart) return;
-      setError(engineErrorDetail(e, t('blank.err_remove'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => void remove()));
+      setError(engineErrorDetail(e, mapLoadError(e, t, 'blank.err_remove'), { title: t('blank.err_crashed'), detail: t('blank.err_crashed_detail') }, () => void remove()));
     } finally {
       setRemoving(false);
     }

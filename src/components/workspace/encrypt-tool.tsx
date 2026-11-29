@@ -99,6 +99,40 @@ export function EncryptTool() {
     setSucceeded(false);
   };
 
+  // Decrypt accepts an EMPTY password: owner-permission-only files open with
+  // it (qpdf --password=), and a wrong password surfaces the translated
+  // unlock_wrong_password instead of a silent no-op (v0.13 audit P1-3).
+  const decryptDeliver = async (
+    password: string,
+    dest: 'download' | 'pick' = 'download',
+  ): Promise<void> => {
+    if (!src) {
+      setRunError({ key: 'encrypt.err_no_file' });
+      return;
+    }
+    setRunError(null);
+    setSucceeded(false);
+    setBusy(true);
+    try {
+      setProgress({ value: 20, label: t('encrypt.progress_decrypting') });
+      const out = await withWorkerTimeout(engine.decryptPdf(src.bytes, password));
+      if (await deliverBytes(out, outputName(src.file.name, 'decrypt'), dest)) {
+        keep(out, outputName(src.file.name, 'decrypt'));
+        setProgress({ value: 100, label: t('encrypt.progress_done') });
+        setSucceeded(true);
+      } else {
+        setProgress(null); // picker cancelled — not an error
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setRunError({ key: message === TIMEOUT_SENTINEL ? 'encrypt.err_timeout' : 'encrypt.err_wrong_password' });
+      setProgress(null);
+    } finally {
+      clearPasswords();
+      setBusy(false);
+    }
+  };
+
   const run = async (dest: 'download' | 'pick' = 'download') => {
     setRunError(null);
     setSucceeded(false);
@@ -132,28 +166,12 @@ export function EncryptTool() {
           setProgress(null); // picker cancelled — not an error
         }
       } else {
-        if (!decryptPass) {
-          setRunError({ key: 'encrypt.err_no_password' });
-          return;
-        }
-        setProgress({ value: 20, label: t('encrypt.progress_decrypting') });
-        const out = await withWorkerTimeout(engine.decryptPdf(src.bytes, decryptPass));
-        if (await deliverBytes(out, outputName(src.file.name, 'decrypt'), dest)) {
-          keep(out, outputName(src.file.name, 'decrypt'));
-          setProgress({ value: 100, label: t('encrypt.progress_done') });
-          setSucceeded(true);
-        } else {
-          setProgress(null); // picker cancelled — not an error
-        }
+        await decryptDeliver(decryptPass, dest);
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       if (message === TIMEOUT_SENTINEL) {
         setRunError({ key: 'encrypt.err_timeout' });
-      } else if (mode === 'decrypt') {
-        // Wrong password is the overwhelmingly common decrypt failure
-        // (qpdf exits non-zero / pdf-lib reload rejects); surface it clearly.
-        setRunError({ key: 'encrypt.err_wrong_password' });
       } else {
         setRunError({ key: 'encrypt.err_failed', values: { message } });
       }
@@ -182,8 +200,7 @@ export function EncryptTool() {
       ? t(runError.key, runError.values)
       : null;
 
-  const canRun =
-    !busy && src != null && (mode === 'encrypt' ? userPass.length > 0 : decryptPass.length > 0);
+  const canRun = !busy && src != null && (mode === 'encrypt' ? userPass.length > 0 : true);
 
   return (
     <WorkspaceShell

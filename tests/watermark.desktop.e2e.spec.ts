@@ -131,7 +131,7 @@ test('folder batch → ONE directory pick + session writes, named X/Y report', a
   const calls = await readCalls(page);
   // Phase-3: ONE directory pick (plugin:dialog|open) + session-writer
   // writes; no Save-As dialog, no plugin-fs sibling writes.
-  expect(calls.filter((c) => c.cmd === 'plugin:dialog|open').length).toBe(1);
+  expect(calls.filter((c) => c.cmd === 'save_session_begin').length).toBe(1);
   expect(calls.filter((c) => c.cmd === 'plugin:dialog|save').length).toBe(0);
   const writes = calls.filter((c) => c.cmd === 'save_session_write');
   expect(writes.length).toBe(2);

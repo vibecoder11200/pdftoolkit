@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -59,6 +60,16 @@ export function PdfToImgTool() {
   const lng = i18n.resolvedLanguage === 'en' ? 'en' : 'vi';
 
   const src = files.length > 0 ? files[0] : null;
+  // Unmount cleanup: object URLs held by the last successful render must be
+  // revoked exactly once (v0.13 P3-10).
+  const thumbsRef = useRef(thumbs);
+  thumbsRef.current = thumbs;
+  useEffect(
+    () => () => {
+      for (const url of Object.values(thumbsRef.current)) URL.revokeObjectURL(url);
+    },
+    [],
+  );
 
   useEffect(() => {
     const gen = (genRef.current += 1);
@@ -73,17 +84,19 @@ export function PdfToImgTool() {
         const { info } = await engine.loadPdf(src.bytes);
         if (genRef.current !== gen) return;
         setNumPages(info.numPages);
-      } catch {
+      } catch (e) {
         if (genRef.current !== gen) return;
         setNumPages(0);
         setThumbs(replaceThumbs({}));
-        setLoadErrorKey('pdf-to-img.error_load');
+        setLoadErrorKey(isEncryptedError(e) ? 'file_locked' : 'pdf-to-img.error_load');
       }
     })();
   }, [src]);
 
   useEffect(() => {
     const abort = new AbortController();
+    const created: string[] = [];
+    let installed = false;
     const renderAll = async () => {
       if (!src) return;
       const { renderPageToCanvas } = await import('../../engine/pdfjs');
@@ -96,16 +109,23 @@ export function PdfToImgTool() {
           const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
           if (!blob || abort.signal.aborted) return;
           next[p] = URL.createObjectURL(blob);
+          created.push(next[p]!);
         } catch {
           /* keep placeholder */
         }
       }
       if (!abort.signal.aborted) {
+        installed = true;
         setThumbs(replaceThumbs(next));
       }
     };
     if (src && numPages > 0) void renderAll();
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      // Aborted mid-loop (or unmount before install): revoke everything this
+      // run created — installed URLs are owned by the thumbs state.
+      if (!installed) for (const url of created) URL.revokeObjectURL(url);
+    };
   }, [src, numPages]);
 
   const renderAll = async (): Promise<{ name: string; bytes: Uint8Array }[]> => {

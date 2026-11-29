@@ -4,6 +4,8 @@ import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
 import { useThumbnails } from '../../hooks/use-thumbnails';
 import { engine } from '../../engine/client';
+import { isEncryptedError } from '../../lib/suggest';
+import { UnlockCard } from './unlock-card';
 import { deliverBytes } from '../../lib/download';
 import { robotoBytes } from '../../lib/roboto';
 import { formatBytes } from '../../lib/format';
@@ -50,11 +52,6 @@ function outputName(original: string): string {
   return `${base}-filled.pdf`;
 }
 
-function isEncryptedError(e: unknown): boolean {
-  const message = e instanceof Error ? e.message : String(e);
-  return /encrypted/i.test(message);
-}
-
 export function FillFormTool() {
   const { t, i18n } = useTranslation();
   const { files, error: fileError, add, clear } = useDropFiles();
@@ -69,7 +66,6 @@ export function FillFormTool() {
   // new drop can never inherit the previous file's decryption.
   const [decrypted, setDecrypted] = useState<{ for: Uint8Array; bytes: Uint8Array } | null>(null);
   const [encrypted, setEncrypted] = useState(false);
-  const [decryptPass, setDecryptPass] = useState('');
   const [inspect, setInspect] = useState<FormInspectResultAll | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
@@ -160,27 +156,27 @@ export function FillFormTool() {
     };
   }, [working]);
 
-  const decrypt = async () => {
-    if (!src) return;
-    if (!decryptPass) {
-      setRunError({ key: 'fill_form.err_no_password' });
-      return;
-    }
+  // UnlockCard contract: empty passwords are ALLOWED (owner-only files are
+  // normalized by the engine before this runs; an empty submit on a real
+  // password fails and the card reports unlock_wrong_password).
+  const unlock = async (password: string): Promise<boolean> => {
+    if (!src) return false;
     setRunError(null);
     setBusy(true);
     try {
       setProgress({ value: 30, label: t('fill_form.progress_decrypting') });
-      const plain = await engine.decryptPdf(src.bytes, decryptPass);
+      const plain = await engine.decryptPdf(src.bytes, password);
       setDecrypted({ for: src.bytes, bytes: plain });
       setEncrypted(false);
       setProgress(null);
+      return true;
     } catch {
       // qpdf exits non-zero for every decrypt failure; wrong password is the
       // overwhelmingly common one (same mapping as the encrypt tool).
       setRunError({ key: 'fill_form.err_wrong_password' });
       setProgress(null);
+      return false;
     } finally {
-      setDecryptPass(''); // never keep the password after the run
       setBusy(false);
     }
   };
@@ -263,7 +259,6 @@ export function FillFormTool() {
     clear();
     setDecrypted(null);
     setEncrypted(false);
-    setDecryptPass('');
     setProgress(null);
     setRunError(null);
     setSucceeded(false);
@@ -516,7 +511,6 @@ export function FillFormTool() {
             clear();
             setDecrypted(null);
             setEncrypted(false);
-            setDecryptPass('');
             setProgress(null);
             setRunError(null);
             setSucceeded(false);
@@ -540,31 +534,7 @@ export function FillFormTool() {
 
       {encrypted ? (
         <div className="mt-4">
-          <Hint variant="warning" dismissKey="hint-fill-form-decrypt">
-            <strong className="block">{t('fill_form.encrypted_title')}</strong>
-            <span className="block">{t('fill_form.encrypted_desc')}</span>
-          </Hint>
-          <div className="mt-3 flex flex-col gap-2.5">
-            <label className="block text-sm">
-              <span className="mb-1 block font-bold">{t('fill_form.decrypt_pass_label')}</span>
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={decryptPass}
-                onChange={(e) => setDecryptPass(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !busy) void decrypt();
-                }}
-                placeholder={t('fill_form.decrypt_pass_placeholder')}
-                className="min-h-11 w-full rounded-lg border border-border-strong px-3.5 text-sm"
-              />
-            </label>
-            <div>
-              <Button variant="secondary" disabled={busy} onClick={() => void decrypt()}>
-                {t('fill_form.decrypt_cta')}
-              </Button>
-            </div>
-          </div>
+          <UnlockCard onUnlock={unlock} busy={busy} />
         </div>
       ) : refusalCopy ? (
         <div

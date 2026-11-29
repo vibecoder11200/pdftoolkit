@@ -31,6 +31,9 @@ const RESERVED = new Set([
   'CON', 'PRN', 'AUX', 'NUL',
   ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
   ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
+  // Superscript forms are distinct code points — uppercase() does not map
+  // them, so they must be listed literally (v0.13 Rust parity).
+  'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³',
 ]);
 
 const INVALID_CHARS = /[<>:"|?*]/;
@@ -46,8 +49,8 @@ function nameError(name: string): NameError | null {
   if (name.includes('/') || name.includes('\\')) return 'separator';
   if (CONTROL.test(name)) return 'control';
   if (INVALID_CHARS.test(name)) return 'invalid-char';
-  const stem = name.replace(/\.[^.]*$/, ''); // strip the LAST extension
-  if (RESERVED.has(stem.toUpperCase())) return 'reserved';
+  const stem = name.split('.')[0]; // first segment (NUL.tar.gz === NUL)
+  if (RESERVED.has(stem.replace(/[. ]+$/, '').toUpperCase())) return 'reserved';
   if (/[. ]$/.test(name)) return 'trailing-dot-space';
   if (name.length > MAX_BASENAME) return 'too-long';
   return null;

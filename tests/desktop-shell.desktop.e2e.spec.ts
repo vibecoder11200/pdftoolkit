@@ -186,7 +186,7 @@ test('split multi-output: ONE directory pick, session-writer part writes', async
     { timeout: 60_000 },
   );
   const calls = await readCalls(page);
-  expect(calls.filter((c) => c.cmd === 'plugin:dialog|open')).toHaveLength(1);
+  expect(calls.filter((c) => c.cmd === 'save_session_begin')).toHaveLength(1);
   expect(calls.filter((c) => c.cmd === 'plugin:dialog|save')).toHaveLength(0);
   const writes = calls.filter((c) => c.cmd === 'save_session_write');
   const names = writes.map((w) =>

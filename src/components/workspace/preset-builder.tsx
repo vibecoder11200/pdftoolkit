@@ -9,6 +9,7 @@ import {
   newCustomPreset,
   savePreset,
   importPresets,
+  PresetImportError,
   exportPresets,
   PresetValidationError,
   type CustomPreset,
@@ -124,14 +125,19 @@ export function PresetBuilder({
     setImportNote(null);
     try {
       const text = await file.text();
-      const imported = importPresets(text);
-      setImportNote(t('pbuilder.import_ok', { count: imported.length }));
+      const report = importPresets(text);
+      const skipped = report.skipped.length
+        ? ` · ${t('pbuilder.import_skipped', { count: report.skipped.length })}`
+        : '';
+      setImportNote(t('pbuilder.import_ok', { count: report.imported }) + skipped);
       onSaved();
     } catch (e) {
       setImportNote(
-        t('pbuilder.import_error', {
-          message: e instanceof Error ? e.message : String(e),
-        }),
+        e instanceof PresetImportError
+          ? t(e.code === 'invalid_json' ? 'pbuilder.import_invalid_json' : 'pbuilder.import_quota')
+          : t('pbuilder.import_error', {
+              message: e instanceof Error ? e.message : String(e),
+            }),
       );
     }
   };

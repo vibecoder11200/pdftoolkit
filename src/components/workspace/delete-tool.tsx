@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -71,7 +72,7 @@ export function DeleteTool() {
     setFileSize(first.file.size);
     setRunError(null);
     void loadInfo(first.bytes).catch((e: unknown) => {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e);
       setRunError(t('remove.err_failed', { message }));
     });
   }, [files, loadInfo]);
@@ -107,7 +108,7 @@ export function DeleteTool() {
       setDeselected(new Set());
       setProgress({ value: 100, label: t('remove.progress_done') });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e);
       setRunError(t('remove.err_failed', { message }));
       setProgress(null);
     }

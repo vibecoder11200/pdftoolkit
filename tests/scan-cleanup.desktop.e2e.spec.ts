@@ -44,12 +44,12 @@ test('scan-cleanup desktop: cleaned pdf through the session writer', async ({ pa
   await expect
     .poll(async () => {
       const calls = await readCalls(page);
-      return calls.filter((c) => c.cmd === 'plugin:dialog|open').length;
+      return calls.filter((c) => c.cmd === 'save_session_begin').length;
     }, { timeout: 60_000 })
     .toBe(1);
   const calls = await readCalls(page);
   const begin = calls.find((c) => c.cmd === 'save_session_begin');
-  expect(begin?.payload).toMatchObject({ path: PICK_DIR });
+  expect(begin?.payload ?? {}).not.toHaveProperty('path');
   const writes = calls.filter((c) => c.cmd === 'save_session_write');
   expect(writes).toHaveLength(1);
   const name = decodeURIComponent(

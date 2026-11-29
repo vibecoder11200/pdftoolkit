@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -49,11 +50,11 @@ export function ReorderTool() {
         if (genRef.current !== gen) return;
         setNumPages(info.numPages);
         setOrder(Array.from({ length: info.numPages }, (_, i) => i + 1));
-      } catch {
+      } catch (e) {
         if (genRef.current !== gen) return;
         setNumPages(0);
         setOrder([]);
-        setLoadErrorKey('reorder.error_load');
+        setLoadErrorKey(isEncryptedError(e) ? 'file_locked' : 'reorder.error_load');
       }
     })();
   }, [src]);

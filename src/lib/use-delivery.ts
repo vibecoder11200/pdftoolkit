@@ -2,7 +2,6 @@ import { useCallback, useRef, useState } from 'react';
 import {
   deliveryOverall,
   retentionBudgetOk,
-  type DeliveryEntry,
   type DeliveryReport,
 } from './delivery-report';
 import { deliverBytes, deliverBytesMulti, type DeliverEntry } from './download';
@@ -24,7 +23,17 @@ import { isDesktopSaveAvailable } from './desktop-save';
 
 let runCounter = 0;
 
-export function useDelivery() {
+export interface UseDeliveryApi {
+  report: DeliveryReport | null;
+  deliver: (entries: DeliverEntry[], mime?: string) => Promise<DeliveryReport>;
+  deliverSingle: (bytes: Uint8Array, filename: string, mime?: string) => Promise<DeliveryReport>;
+  retry: () => Promise<DeliveryReport | null>;
+  dismiss: () => void;
+  clear: () => void;
+  canRetry: boolean;
+}
+
+export function useDelivery(): UseDeliveryApi {
   const [report, setReport] = useState<DeliveryReport | null>(null);
   const entriesRef = useRef<DeliverEntry[] | null>(null);
   const mimeRef = useRef('application/pdf');
@@ -63,24 +72,24 @@ export function useDelivery() {
       budgetOkRef.current = ok;
       mimeRef.current = mime;
       const delivered = await deliverBytes(bytes, filename, 'download', mime);
-      const status: DeliveryEntry['status'] = delivered
-        ? isDesktopSaveAvailable()
-          ? 'saved'
-          : 'dispatched'
-        : 'failed';
+      if (!delivered) {
+        // Picker cancel is NOT a failure: no report, no "Hoàn tất" (v0.13
+        // audit P2-6). Consumers treat 'cancelled' as "stay ready".
+        setReport(null);
+        return { overall: 'cancelled', entries: [] } satisfies DeliveryReport;
+      }
+      const saved = isDesktopSaveAvailable();
       const result: DeliveryReport = {
-        overall: delivered ? (isDesktopSaveAvailable() ? 'complete' : 'dispatched') : 'failed',
+        overall: saved ? 'complete' : 'dispatched',
         entries: [
           {
             artifactId: entry.artifactId!,
             filename,
-            status,
-            ...(delivered ? {} : { error: 'cancelled' }),
+            status: saved ? 'saved' : 'dispatched',
           },
         ],
       };
-      if (result.overall === 'complete' || result.overall === 'dispatched') setReport(null);
-      else setReport(result);
+      setReport(null);
       return result;
     },
     [],

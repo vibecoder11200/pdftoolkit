@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -48,11 +49,11 @@ export function ExtractTool() {
         if (genRef.current !== gen) return;
         setNumPages(info.numPages);
         setSelected(new Set());
-      } catch {
+      } catch (e) {
         if (genRef.current !== gen) return;
         setNumPages(0);
         setSelected(new Set());
-        setLoadErrorKey('extract.error_load');
+        setLoadErrorKey(isEncryptedError(e) ? 'file_locked' : 'extract.error_load');
       }
     })();
   }, [src]);

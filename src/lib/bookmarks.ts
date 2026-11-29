@@ -1,4 +1,5 @@
 import { PDFDocument, PDFDict, PDFArray, PDFName, PDFNumber, PDFString, PDFHexString } from 'pdf-lib';
+import { loadDoc } from '../engine/pdf-lib';
 
 /*
  * Phase-4 bookmark core (plan 261112-0955 phase 4). Read: explicit and
@@ -262,7 +263,7 @@ function parseNamedDests(ctx: ParseCtx): void {
  * over-wide) are bounded and flagged, never thrown; only unreadable PDFs
  * throw. */
 export async function parseOutlines(bytes: Uint8Array): Promise<ParseOutlinesResult> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const ctx: ParseCtx = {
     doc,
     context: doc.context,

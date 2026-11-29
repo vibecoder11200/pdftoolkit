@@ -101,6 +101,23 @@ async function encryptFixture(bytes) {
 const locked = await encryptFixture(small);
 writeFileSync(join(here, 'fixture-locked.pdf'), locked);
 
+// v0.13 audit fixtures (encrypted-input normalize): owner-permission-only
+// (EMPTY user password — opens in every reader) and a real user password.
+async function encryptFixtureAs(bytes, userPassword, ownerPassword) {
+  const { default: create } = await import('@neslinesli93/qpdf-wasm');
+  const inst = await create({ noInitialRun: true });
+  inst.FS.writeFile('/tmp/enc-in.pdf', bytes);
+  inst.callMain(['--encrypt', userPassword, ownerPassword, '256', '--', '/tmp/enc-in.pdf', '/tmp/enc-out.pdf']);
+  const out = inst.FS.readFile('/tmp/enc-out.pdf').slice();
+  try { inst.FS.unlink('/tmp/enc-in.pdf'); } catch { /* noop */ }
+  try { inst.FS.unlink('/tmp/enc-out.pdf'); } catch { /* noop */ }
+  return out;
+}
+const ownerOnly = await encryptFixtureAs(medium, '', 'owner-secret');
+writeFileSync(join(here, 'fixture-owner-only.pdf'), ownerOnly);
+const userPass = await encryptFixtureAs(small, 'user-pass', 'owner-secret');
+writeFileSync(join(here, 'fixture-user-pass.pdf'), userPass);
+
 // Small solid-color PNG for the image → img-to-pdf suggestion flow.
 // Same pure-node PNG writer approach as scripts/gen-icons.mjs.
 function crc32(buf) {
@@ -330,6 +347,114 @@ writeFileSync(join(here, 'form-vn-full.pdf'), formVnFull);
   doc.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'));
   writeFileSync(join(here, 'bookmarks.pdf'), await doc.save());
 }
+}
+
+// v0.13 Phase 2 pin: signature refusal must survive owner-only normalize
+// (qpdf --decrypt preserves /FT /Sig + /V /ByteRange — verified empirically
+// in the audit probe; this fixture makes it a regression test). Structural
+// signature only: detection needs /V + /ByteRange, which form-vn-signed
+// deliberately lacks (that fixture exercises the form tool's LOOSER marker).
+{
+  const { PDFDict, PDFArray } = await import('pdf-lib');
+  const doc = await PDFDocument.load(medium);
+  const ctx = doc.context;
+  const vRef = ctx.nextRef();
+  ctx.assign(
+    vRef,
+    ctx.obj({ Type: PDFName.of('Sig'), ByteRange: ctx.obj([0, 100, 200, 100]) }),
+  );
+  const sigRef = ctx.nextRef();
+  ctx.assign(
+    sigRef,
+    ctx.obj({ FT: PDFName.of('Sig'), T: PDFString.of('Sig1'), F: 4, V: vRef }),
+  );
+  let acro = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
+  if (!acro) {
+    acro = ctx.obj({ Fields: ctx.obj([]) });
+    doc.catalog.set(PDFName.of('AcroForm'), acro);
+  }
+  let fields = acro.lookupMaybe(PDFName.of('Fields'), PDFArray);
+  if (!fields) {
+    fields = ctx.obj([]);
+    acro.set(PDFName.of('Fields'), fields);
+  }
+  fields.push(sigRef);
+  const signed = await doc.save({ useObjectStreams: false });
+  writeFileSync(join(here, 'fixture-signed.pdf'), signed);
+  writeFileSync(
+    join(here, 'fixture-signed-owner-only.pdf'),
+    await encryptFixtureAs(signed, '', 'owner-secret'),
+  );
+}
+
+// v0.13 redact vector fixture (audit P1-4): 6 pages each painting a
+// distinct construct inside the SAME mark rect (visual 100..300 x 700..760),
+// plus one clean text page as the over-refusal guard. Layout:
+//   1 raw rect   2 cm scale-down+translate   3 sh shading (clip)
+//   4 wide stroke `w`   5 inline image BI/ID/EI   6 /Thumb marker
+{
+  const { PDFRawStream } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const addStyled = () => {
+    const page = doc.addPage([595, 842]);
+    return page;
+  };
+  const setContents = (page, ops) => {
+    const stream = PDFRawStream.of(doc.context.obj({ Length: ops.length }), Buffer.from(ops, 'latin1'));
+    page.node.set(PDFName.of('Contents'), doc.context.register(stream));
+  };
+  // 1 — raw rectangle fill
+  setContents(addStyled(), '0 0 0 rg 100 700 200 60 re f');
+  // 2 — barcode-style: cm scale-down (0.5) + translate, path in form space
+  setContents(addStyled(), 'q 0.5 0 0 0.5 50 650 cm 0 0 0 rg 100 100 400 120 re f Q');
+  // 3 — shading paint with a clip that would hide it visually
+  {
+    const page = addStyled();
+    page.node.set(
+      PDFName.of('Resources'),
+      doc.context.obj({
+        Shading: doc.context.obj({
+          Sh0: doc.context.obj({
+            ShadingType: 2,
+            ColorSpace: PDFName.of('DeviceRGB'),
+            Coords: doc.context.obj([100, 700, 300, 760]),
+            Function: doc.context.obj({
+              FunctionType: 2,
+              Domain: doc.context.obj([0, 1]),
+              C0: doc.context.obj([1, 0, 0]),
+              C1: doc.context.obj([1, 0, 0]),
+              N: 1,
+            }),
+          }),
+        }),
+      }),
+    );
+    setContents(page, 'q 100 700 200 60 re W n 100 700 m 300 760 l 100 760 l h /Sh0 sh Q');
+  }
+  // 4 — wide-stroke line
+  setContents(addStyled(), '20 w 0 0 0 RG 100 730 m 300 730 l S');
+  // 5 — inline image (BI/ID/EI) inside the mark rect
+  {
+    const px = '\x00'.repeat(20 * 20);
+    setContents(addStyled(), `q 1 0 0 1 100 700 cm BI /W 20 /H 20 /BPC 8 /CS /G ID ${px} EI Q`);
+  }
+  // 6 — /Thumb carrying a marker string (must be stripped + scanned)
+  {
+    const page = addStyled();
+    setContents(page, '0 0 0 rg 100 700 200 60 re f');
+    const thumb = PDFRawStream.of(
+      doc.context.obj({ Length: 24, Width: 2, Height: 2, ColorSpace: PDFName.of('DeviceGray'), BitsPerComponent: 8 }),
+      Buffer.from('VECTOR-THUMB-SECRET-1234', 'latin1'),
+    );
+    page.node.set(PDFName.of('Thumb'), doc.context.register(thumb));
+  }
+  // 7 — clean text-only page (probe must NOT flag it)
+  {
+    const page = addStyled();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    page.drawText('CLEAN TEXT PAGE — no vector paint', { x: 100, y: 700, size: 14, font });
+  }
+  writeFileSync(join(here, 'fixture-vector-secret.pdf'), await doc.save({ useObjectStreams: false }));
 }
 
 // XFA variant: the catalog /AcroForm carries /XFA — the fill tool must refuse
@@ -988,6 +1113,8 @@ console.log(
     'fixture-small.pdf': small.length,
     'fixture-medium.pdf': medium.length,
     'fixture-locked.pdf': locked.length,
+    'fixture-owner-only.pdf': ownerOnly.length,
+    'fixture-user-pass.pdf': userPass.length,
     'fixture-photo.png': makePng(64, 48).length,
     'fixture-geom.pdf': geom.length,
     'fixture-rotated.pdf': readFileSync(join(here, 'fixture-rotated.pdf')).length,
@@ -995,6 +1122,9 @@ console.log(
     'form-vn.pdf': formVn.length,
     'form-vn-full.pdf': formVnFull.length,
     'form-vn-signed.pdf': readFileSync(join(here, 'form-vn-signed.pdf')).length,
+    'fixture-signed.pdf': readFileSync(join(here, 'fixture-signed.pdf')).length,
+    'fixture-signed-owner-only.pdf': readFileSync(join(here, 'fixture-signed-owner-only.pdf')).length,
+    'fixture-vector-secret.pdf': readFileSync(join(here, 'fixture-vector-secret.pdf')).length,
     'form-xfa.pdf': readFileSync(join(here, 'form-xfa.pdf')).length,
     'form-vn-locked.pdf': formVnLocked.length,
     'fixture-p2w-letter.pdf': p2wLetter.length,

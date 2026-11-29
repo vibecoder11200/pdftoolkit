@@ -105,5 +105,5 @@ test('split default (no zip) on desktop still uses ONE directory pick + session 
     .toBe(2);
   const calls = await readCalls(page);
   expect(calls.filter((c) => c.cmd === 'plugin:dialog|save').length).toBe(0);
-  expect(calls.filter((c) => c.cmd === 'plugin:dialog|open').length).toBe(1);
+  expect(calls.filter((c) => c.cmd === 'save_session_begin').length).toBe(1);
 });

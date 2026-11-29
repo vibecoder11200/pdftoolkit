@@ -31,6 +31,13 @@ const lockedLoader = async (): Promise<PdfInfo> => {
   throw err;
 };
 
+/** v0.13: the engine's typed refusal for a non-empty USER password. */
+const typedLockedLoader = async (): Promise<PdfInfo> => {
+  const err = new Error('pdftoolkit: PDF is encrypted (locked, cannot open with empty password)');
+  err.name = 'PdfLockedError';
+  throw err;
+};
+
 const corruptLoader = async (bytes: Uint8Array): Promise<PdfInfo> => {
   // Corrupt exactly one file in mixed batches: the small one.
   if (bytes.byteLength <= 1024) throw new Error('Cannot parse broken document');
@@ -124,6 +131,12 @@ describe('buildSuggestions — tier 2 (worker parse, injectable)', () => {
       reasonKey: 'home.reason_decrypt',
     });
     expect(r.showAllTools).toBe(false);
+  });
+
+  it('typed PdfLockedError (v0.13 engine refusal) routes the same decrypt row', async () => {
+    const r = await buildSuggestions([pdfFile('locked.pdf')], { loadPdfInfo: typedLockedLoader });
+    expect(r.suggestions[0]).toMatchObject({ slug: 'encrypt', mode: 'decrypt' });
+    expect(r.rejected).toEqual([]);
   });
 
   it('locked PDF beside other files marks the decrypt row partial', async () => {

@@ -1,0 +1,46 @@
+name: e2e-nightly
+
+# v0.13 audit P2-7: the Playwright release gates (redact invisible-failure,
+# update flow, digital self-sign, locked-file matrix) previously ran only on
+# dev machines. Nightly runs the WEB project; the desktop project stays local
+# (recorded in plans/backlog-v0.14.md section C).
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Generate fixtures
+        run: node tests/fixtures/gen.mjs
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Run web e2e
+        run: npm run test:e2e:web
+        env:
+          PLAYWRIGHT_SKIP_DESKTOP_SERVER: '1'
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore

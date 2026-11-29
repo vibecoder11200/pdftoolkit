@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
+import { DecryptedNotice } from './decrypted-notice';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -78,6 +80,7 @@ export function SplitTool() {
   const [loadSeq, setLoadSeq] = useState(0);
   const [progress, setProgress] = useState<{ value: number; label: string } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [wasDecrypted, setWasDecrypted] = useState(false);
   const [busy, setBusy] = useState(false);
   const delivery = useDelivery();
   const [probePending, setProbePending] = useState(false);
@@ -111,12 +114,13 @@ export function SplitTool() {
           if (genRef.current !== gen) return;
           numPagesRef.current = info.numPages;
           setNumPages(info.numPages);
+          setWasDecrypted(info.wasDecrypted ?? false);
         },
-        () => {
+        (e) => {
           if (genRef.current !== gen) return;
           numPagesRef.current = 0;
           setNumPages(0);
-          setRunError(t('split.err_unreadable'));
+          setRunError(isEncryptedError(e) ? t('file_locked') : t('split.err_unreadable'));
         },
       )
       .then(() => {
@@ -274,6 +278,7 @@ export function SplitTool() {
       error={fileError ?? runError ?? zipNotice}
       side={
         <>
+          <DecryptedNotice show={wasDecrypted} />
           <label className="flex flex-col gap-1.5 text-[13.5px]">
             <span className="font-semibold text-text-primary">{t('split.ranges_label')}</span>
             <textarea

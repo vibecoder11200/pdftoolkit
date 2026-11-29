@@ -99,6 +99,10 @@ Verify with the sha256 checksum table in each release body. **The builds are uns
 - All processing runs 100% client-side; files do not leave the machine.
 - No telemetry, no runtime CDN imports — the service worker precaches everything.
 - Passwords are never stored after the operation completes.
+- PDFs that only restrict permissions (owner lock, no open password) are
+  processed normally; the exported copy is NOT encrypted and no longer
+  carries those permission restrictions — the tool surfaces a one-line notice
+  when this happens.
 - Self-signed digital signatures are created on your device and will be flagged "untrusted" by readers — no CA is involved.
 
 ## Development

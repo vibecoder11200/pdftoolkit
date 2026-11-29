@@ -24,6 +24,8 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:4181/' },
     },
   ],
+  // Nightly CI runs WEB ONLY: PLAYWRIGHT_SKIP_DESKTOP_SERVER=1 keeps the
+  // desktop build/server out (playwright starts EVERY webServer entry).
   webServer: [
     {
       command: 'npm run preview',
@@ -31,13 +33,17 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
-    {
-      // Builds dist-desktop (desktop flavor) then serves it at the root,
-      // like the Tauri webview does.
-      command: 'node scripts/build-desktop.mjs && node scripts/preview-desktop.mjs',
-      url: 'http://localhost:4181/',
-      reuseExistingServer: !process.env.CI,
-      timeout: 240_000,
-    },
+    ...(process.env.PLAYWRIGHT_SKIP_DESKTOP_SERVER === '1'
+      ? []
+      : [
+          {
+            // Builds dist-desktop (desktop flavor) then serves it at the root,
+            // like the Tauri webview does.
+            command: 'node scripts/build-desktop.mjs && node scripts/preview-desktop.mjs',
+            url: 'http://localhost:4181/',
+            reuseExistingServer: !process.env.CI,
+            timeout: 240_000,
+          },
+        ]),
   ],
 });

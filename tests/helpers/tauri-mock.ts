@@ -46,6 +46,8 @@ export async function stubTauri(page: Page): Promise<void> {
         if (handler) return Promise.resolve(handler(payload));
         if (cmd === 'plugin:dialog|save')
           return Promise.resolve('C:\\Users\\tester\\Downloads\\ocr.md');
+        if (cmd === 'save_session_begin')
+          return Promise.resolve({ token: 'tok', path: 'C:\\Users\\tester\\Documents' });
         if (cmd === 'initial_open_files') return Promise.resolve([]);
         if (cmd === 'plugin:event|listen') return Promise.resolve(1);
         if (cmd === 'plugin:updater|check') return Promise.resolve(null);

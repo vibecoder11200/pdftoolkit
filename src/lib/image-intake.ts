@@ -6,9 +6,8 @@
  * (the UI maps `too-many-pixels` to an i18n error), never at embed time.
  *
  * Pure header parsing — zero pdf-lib imports (this module is imported by both
- * the engine and the tool UI). JPEG EXIF orientation is accepted as-is for
- * v0.8.0 (sniff+reject is the cheapest correct gate; canvas re-encode was
- * deliberately not taken).
+ * the engine and the tool UI). The EXIF normalize helper below is DOM-only and
+ * must run AFTER checkImageIntake (gate on RAW bytes first, then decode).
  */
 
 /** ~100MP decoded-pixel budget (100e6 × 8 bytes ≈ 800MB peak — far under the
@@ -98,4 +97,56 @@ export function checkImageIntake(bytes: Uint8Array): ImageIntakeVerdict {
     return { ok: false, reason: 'too-many-pixels' };
   }
   return { ok: true, ...dims };
+}
+
+// ---------------------------------------------------------------------------
+// EXIF orientation normalize (v0.13 P3-5): the browser applies EXIF via
+// createImageBitmap({ imageOrientation: 'from-image' }); the old heuristic
+// "dimensions unchanged -> keep raw bytes" missed orientations 2/3/4. This
+// helper ALWAYS re-encodes (PNG lossless, JPEG q0.92) and returns the real
+// bitmap dimensions so callers scale exactly like the decoded image.
+// ---------------------------------------------------------------------------
+
+export interface NormalizedImage {
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+}
+
+const JPEG_REENCODE_QUALITY = 0.92;
+
+export async function normalizeImageOrientation(
+  image: Blob,
+  png: boolean,
+): Promise<NormalizedImage> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(image, { imageOrientation: 'from-image' });
+  } catch {
+    bitmap = await createImageBitmap(image);
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas 2d unavailable');
+    if (!png) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.drawImage(bitmap, 0, 0);
+    const mime = png ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise<Blob | null>((res) =>
+      png ? canvas.toBlob(res, mime) : canvas.toBlob(res, mime, JPEG_REENCODE_QUALITY),
+    );
+    if (!blob) throw new Error('encode failed');
+    return {
+      bytes: new Uint8Array(await blob.arrayBuffer()),
+      width: bitmap.width,
+      height: bitmap.height,
+    };
+  } finally {
+    bitmap.close();
+  }
 }

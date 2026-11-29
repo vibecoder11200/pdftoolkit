@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { useDropFiles } from '../../hooks/use-drop-files';
-import { takePendingFiles, appendPendingFiles } from '../../lib/handoff';
+import { takePendingFiles } from '../../lib/handoff';
 import { useThumbnails } from '../../hooks/use-thumbnails';
 import { engine } from '../../engine/client';
-import { deliverBytes } from '../../lib/download';
 import { isEncryptedError } from '../../lib/suggest';
+import { mapLoadError } from '../../lib/load-error';
+import { useUnlockedSource } from '../../lib/use-unlocked-source';
+import { UnlockCard } from './unlock-card';
+import { deliverBytes } from '../../lib/download';
 import { renderPageTemplate } from '../../lib/page-template';
 import {
   PAGE_NUMBERS_DEFAULT_PRESET,
@@ -66,7 +68,6 @@ function seededPreset(): PageNumbersPreset {
 
 export function PageNumbersTool() {
   const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
   const { files, error: fileError, add, clear } = useDropFiles();
   const { lastOutput, keep } = useLastOutput();
   // Home-sheet handoff (one-shot take; StrictMode's double effect adds nothing).
@@ -76,10 +77,11 @@ export function PageNumbersTool() {
   }, [add]);
 
   const source = files[0] ?? null;
+  const { workingBytes, unlock } = useUnlockedSource(source);
   const [numPages, setNumPages] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [encrypted, setEncrypted] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | import('../ui/error-banner').ErrorDetail | null>(null);
 
   // Preset-chain prefill (v0.8.1 phase 4): scan-number lands here on preset
   // #2 ("n/total") — the same state applyPreset(1) would build, read ONCE at
@@ -107,11 +109,11 @@ export function PageNumbersTool() {
     setLoadError(null);
     setNumPages(0);
     setSelected(new Set());
-    if (!source) return;
+    if (!workingBytes) return;
     let cancelled = false;
     void (async () => {
       try {
-        const { info } = await engine.loadPdf(source.bytes);
+        const { info } = await engine.loadPdf(workingBytes);
         if (cancelled || genRef.current !== gen) return;
         setNumPages(info.numPages);
         setSelected(new Set(presetScope(info.numPages, presetConfig(preset, t))));
@@ -120,19 +122,19 @@ export function PageNumbersTool() {
         setNumPages(0);
         setSelected(new Set());
         if (isEncryptedError(e)) setEncrypted(true);
-        else setLoadError(e instanceof Error ? e.message : String(e));
+        else setLoadError(mapLoadError(e, t, 'file_unreadable'));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [source, preset]);
+  }, [workingBytes, preset]);
 
   const thumbJobs =
-    source && numPages > 0
+    workingBytes && numPages > 0
       ? Array.from({ length: numPages }, (_, i) => ({
           id: `p${i + 1}`,
-          bytes: source.bytes,
+          bytes: workingBytes,
           page: i + 1,
           version: genRef.current,
         }))
@@ -183,7 +185,7 @@ export function PageNumbersTool() {
     }
     try {
       setProgress({ value: 20, label: t('page-numbers.progress_working') });
-      const out = await engine.applyPageNumbers(source.bytes, buildOpts());
+      const out = await engine.applyPageNumbers(workingBytes!, buildOpts());
       if (await deliverBytes(out, outputName(source.file.name), dest)) {
         keep(out, outputName(source.file.name));
         setProgress({ value: 100, label: t('page-numbers.progress_done') });
@@ -195,12 +197,6 @@ export function PageNumbersTool() {
       setRunError(t('page-numbers.err_failed', { message }));
       setProgress(null);
     }
-  };
-
-  const parkToDecrypt = () => {
-    if (!source) return;
-    appendPendingFiles([source.file], { mode: 'decrypt' });
-    navigate('/tools/encrypt');
   };
 
   const reset = () => {
@@ -256,10 +252,7 @@ export function PageNumbersTool() {
       side={
         <>
           {encrypted ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-[13.5px] text-text-primary">{t('page-numbers.err_encrypted')}</p>
-              <Button onClick={parkToDecrypt}>{t('page-numbers.decrypt_cta')}</Button>
-            </div>
+            <UnlockCard onUnlock={unlock} />
           ) : (
             <>
               <fieldset>

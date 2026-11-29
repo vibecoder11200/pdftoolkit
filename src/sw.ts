@@ -53,11 +53,19 @@ registerRoute(
 // the client-side buildSuggestions intake re-checks everything anyway.
 
 interface ShareBatch {
+  id: string;
   files: File[];
   at: number;
+  /** Per-client last postMessage time — suppresses re-sends to that client
+   * inside the ACK window, without blocking a NEW client. */
+  inFlightByClient: Map<string, number>;
 }
 const SHARE_QUEUE_MAX = 5;
 const SHARE_BATCH_TTL_MS = 10 * 60 * 1000;
+/** ACK retry window: a client that receives but never ACKs (closed tab,
+ * version-skew page) must not get the same batch hammered every flush. */
+const SHARE_ACK_RESEND_MS = 5000;
+let shareBatchSeq = 0;
 const shareQueue: ShareBatch[] = [];
 // Client ids that posted SHARE_TARGET_READY — the only ones a flush may
 // target. matchAll() alone is not enough: it returns the redirected
@@ -81,17 +89,47 @@ function isAppClient(client: Client): boolean {
   }
 }
 
-function enqueueShareFiles(files: File[]): void {
+function purgeAgedShareBatches(): void {
   const now = Date.now();
   while (shareQueue.length > 0 && now - shareQueue[0].at > SHARE_BATCH_TTL_MS) shareQueue.shift();
-  shareQueue.push({ files, at: now });
+}
+
+function enqueueShareFiles(files: File[]): void {
+  purgeAgedShareBatches();
+  shareBatchSeq += 1;
+  const now = Date.now();
+  shareQueue.push({
+    id: `share-${now}-${shareBatchSeq}`,
+    files,
+    at: now,
+    inFlightByClient: new Map(),
+  });
   while (shareQueue.length > SHARE_QUEUE_MAX) shareQueue.shift();
 }
 
+/**
+ * Post every un-ACKed batch (v0.13 P3-6). Batches are removed ONLY by the
+ * page's SHARE_TARGET_ACK — a client that closes mid-handshake no longer
+ * loses the share. `inFlightAt` suppresses re-sends for SHARE_ACK_RESEND_MS;
+ * TTL purge keeps ancient batches from accumulating.
+ */
 async function flushShareQueue(client: Client): Promise<void> {
-  while (shareQueue.length > 0) {
-    const batch = shareQueue.shift()!;
-    client.postMessage({ type: 'SHARE_TARGET_FILES', files: batch.files });
+  purgeAgedShareBatches();
+  const now = Date.now();
+  let suppressed = false;
+  for (const batch of shareQueue) {
+    const sentAt = batch.inFlightByClient.get(client.id);
+    if (sentAt !== undefined && now - sentAt < SHARE_ACK_RESEND_MS) {
+      suppressed = true;
+      continue;
+    }
+    batch.inFlightByClient.set(client.id, now);
+    client.postMessage({ type: 'SHARE_TARGET_FILES', id: batch.id, files: batch.files });
+  }
+  // No ACK/READY may arrive inside the suppression window: re-arm a timer so
+  // a dropped postMessage cannot strand the batch until the next page load.
+  if (suppressed) {
+    setTimeout(() => void flushShareQueue(client), SHARE_ACK_RESEND_MS);
   }
 }
 
@@ -136,6 +174,17 @@ self.addEventListener('message', (e) => {
   }
   if (e.data?.type === 'REQUEST_BUILD_COMMIT' && e.source) {
     (e.source as Client).postMessage({ type: 'BUILD_COMMIT', commit: BUILD_COMMIT });
+    return;
+  }
+  if (e.data?.type === 'SHARE_TARGET_ACK' && e.source) {
+    const sender = e.source as Client;
+    if (!isAppClient(sender) || !readyClients.has(sender.id)) return;
+    const id = (e.data as { id?: unknown }).id;
+    if (typeof id !== 'string') return;
+    const idx = shareQueue.findIndex((b) => b.id === id);
+    if (idx >= 0) shareQueue.splice(idx, 1);
+    // The page may still have older batches parked behind this one.
+    void flushShareQueue(sender);
     return;
   }
   if (e.data?.type === 'SHARE_TARGET_READY' && e.source) {

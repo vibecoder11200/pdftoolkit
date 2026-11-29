@@ -36,7 +36,7 @@ export function isRedactParseError(err: unknown): boolean {
  */
 export function engineErrorDetail(
   err: unknown,
-  legacy: string,
+  legacy: string | ErrorDetail,
   crashed: { title: string; detail: string },
   onRetry: () => void,
 ): string | ErrorDetail {

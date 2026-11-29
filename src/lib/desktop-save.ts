@@ -49,24 +49,35 @@ export async function saveBytesDesktop(
 export type DesktopSaveEntry = { bytes: Uint8Array; filename: string; artifactId?: string };
 
 /**
- * Phase-3 multi-output save: ONE native directory picker
- * (plugin-dialog `open` with directory:true — the real dialog, mockable in
- * desktop e2e), then the Rust session writer. The picked path crosses IPC
- * exactly once, at begin; every write is token + basename + raw bytes
- * (plugin-fs's raw-body invoke pattern), so a non-chosen sibling/home path
- * is structurally unaddressable at write time. Per-entry failures continue
- * the batch; `save_session_end` always runs in finally; a begin failure
- * leaves no session to end. Cancel ⇒ { cancelled, [] }.
+ * Phase-3 multi-output save: the native directory picker runs INSIDE Rust
+ * (`save_session_begin`), so the chosen path never enters the webview; every
+ * write is token + basename + raw bytes (plugin-fs's raw-body invoke
+ * pattern), so a non-chosen sibling/home path is structurally unaddressable
+ * at write time. Per-entry failures continue the batch; `save_session_end`
+ * always runs in finally; a begin failure leaves no session to end. Cancel ⇒ { cancelled, [] }.
  */
 export async function saveSessionMulti(
   entries: DesktopSaveEntry[],
   _mime = 'application/pdf',
 ): Promise<DeliveryReport> {
-  const { open } = await import('@tauri-apps/plugin-dialog');
-  const dir = await open({ directory: true, multiple: false, title: undefined });
-  if (!dir || Array.isArray(dir)) return { overall: 'cancelled', entries: [] };
   const { invoke } = await import('@tauri-apps/api/core');
-  const { token } = await invoke<{ token: string }>('save_session_begin', { path: dir });
+  // v0.13: the folder dialog runs INSIDE Rust — the webview never names the
+  // write directory. Typed cancel maps to the cancelled report (never failed).
+  let begin: { token: string };
+  try {
+    begin = await invoke<{ token: string }>('save_session_begin');
+  } catch (err) {
+    if (isBeginCancelled(err)) return { overall: 'cancelled', entries: [] };
+    // Tauri serializes Io(String) as { Io: msg } — surface the real detail.
+    const io =
+      typeof err === 'object' && err !== null && 'Io' in err
+        ? String((err as { Io: unknown }).Io)
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    throw new Error(io);
+  }
+  const { token } = begin;
   try {
     const out: SessionWriteOutcome[] = [];
     for (const e of entries) {
@@ -108,4 +119,13 @@ async function pickSavePath(
     defaultPath: filename,
     filters: [known ?? { name: ext.toUpperCase(), extensions: [ext] }],
   });
+}
+
+/** Tauri serializes the Rust `SaveBeginError::Cancelled` unit variant as the
+ * string "Cancelled" (or `{ Cancelled: ... }` under older serde shapes). */
+function isBeginCancelled(err: unknown): boolean {
+  return (
+    err === 'Cancelled' ||
+    (typeof err === 'object' && err !== null && 'Cancelled' in err)
+  );
 }

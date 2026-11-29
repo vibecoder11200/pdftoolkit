@@ -47,7 +47,19 @@ export class PresetValidationError extends Error {
   }
 }
 
+/** Parse/quota failures of an IMPORT (the file itself is unusable, not one
+ * entry): the UI shows a translated message instead of raw English. */
+export class PresetImportError extends Error {
+  readonly code: 'invalid_json' | 'quota';
+  constructor(code: 'invalid_json' | 'quota') {
+    super(code === 'invalid_json' ? 'Preset import is not valid JSON.' : 'Preset storage is full.');
+    this.name = 'PresetImportError';
+    this.code = code;
+  }
+}
+
 const JSON_UNSAFE = /"(__proto__|constructor|prototype)"\s*:/;
+const SECRET_KEY = /password|secret|token|key material|privatekey|apikey|api_key/i;
 
 /** JSON-safety + secret-scan gate for step options. */
 function assertOptionsSafe(options: unknown): void {
@@ -63,11 +75,20 @@ function assertOptionsSafe(options: unknown): void {
   }
   // Secret posture: keys hinting at secret carriers are refused (values
   // can never carry File/bytes through the JSON gate anyway).
-  for (const key of Object.keys(options)) {
-    if (/password|secret|token|key material|privatekey|apikey|api_key/i.test(key)) {
-      throw new PresetValidationError(`option key "${key}" looks like a secret carrier`);
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 3 || v === null || typeof v !== 'object') return;
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item, depth + 1);
+      return;
     }
-  }
+    for (const [key, nested] of Object.entries(v)) {
+      if (SECRET_KEY.test(key)) {
+        throw new PresetValidationError(`option key "${key}" looks like a secret carrier`);
+      }
+      walk(nested, depth + 1);
+    }
+  };
+  walk(options, 0);
 }
 
 export function validateCustomPreset(value: unknown): CustomPreset {
@@ -226,20 +247,64 @@ export function clonePreset(source: CustomPreset, name: string): CustomPreset {
 
 /** Import: size-capped JSON.parse (structure only — no code/URLs to
  * execute; ids stay 'custom:'-namespaced). */
-export function importPresets(text: string): CustomPreset[] {
+export interface PresetImportReport {
+  imported: number;
+  skipped: { id: string; reason: 'duplicate' | 'store_full' }[];
+}
+
+/**
+ * Atomic import (v0.13 P3-3): the WHOLE file is parsed + validated first;
+ * only then is the store written ONCE. A hostile entry (schema, secret key,
+ * prototype key) still throws PresetValidationError — that is the security
+ * gate. Duplicate ids and store-capacity overflow are reported per entry and
+ * skipped without touching the store.
+ */
+export function importPresets(text: string): PresetImportReport {
   if (text.length > PRESET_IMPORT_BYTES_MAX) {
     throw new PresetValidationError(`import exceeds ${PRESET_IMPORT_BYTES_MAX} bytes`);
   }
-  const parsed: unknown = JSON.parse(text);
-  const arr = Array.isArray(parsed) ? parsed : [parsed];
-  const out: CustomPreset[] = [];
-  for (const entry of arr.slice(0, PRESET_STORE_MAX)) {
-    out.push(migrateEntry(entry as Record<string, unknown>));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new PresetImportError('invalid_json');
   }
-  const existing = new Set(listPresets().map((p) => p.id));
-  for (const p of out) writeStoreSafe([...listPresets().filter((q) => q.id !== p.id), p]);
-  void existing;
-  return out;
+  const arr = Array.isArray(parsed) ? parsed : [parsed];
+  const existing = listPresets();
+  const existingIds = new Set(existing.map((p) => p.id));
+  const accepted: CustomPreset[] = [];
+  const skipped: PresetImportReport['skipped'] = [];
+  for (const entry of arr) {
+    // migrateEntry validates fully — hostile entries throw HERE, before any
+    // write (nothing half-imported).
+    const preset = migrateEntry(entry as Record<string, unknown>);
+    if (existingIds.has(preset.id)) {
+      skipped.push({ id: preset.id, reason: 'duplicate' });
+      continue;
+    }
+    if (existing.length + accepted.length >= PRESET_STORE_MAX) {
+      skipped.push({ id: preset.id, reason: 'store_full' });
+      continue;
+    }
+    existingIds.add(preset.id);
+    accepted.push(preset);
+  }
+  if (accepted.length > 0) {
+    try {
+      writeStoreSafe([...existing, ...accepted]);
+    } catch (e) {
+      // localStorage.setItem throws DOMException(QuotaExceededError), not a
+      // PresetValidationError — map BOTH to the translated quota error.
+      if (
+        e instanceof PresetValidationError ||
+        (typeof e === 'object' && e !== null && 'name' in e && String((e as { name: unknown }).name) === 'QuotaExceededError')
+      ) {
+        throw new PresetImportError('quota');
+      }
+      throw e;
+    }
+  }
+  return { imported: accepted.length, skipped };
 }
 
 function writeStoreSafe(list: CustomPreset[]): void {

@@ -305,3 +305,38 @@ test('redact search review list: grouped rows, per-row discard via the list, sta
   expect(pages[0]).toContain('Body line one is plain public text.');
   expect(pages[0]).toContain('Body line two is also plain public text.');
 });
+
+test('v0.13: vector paint under a mark escalates to raster; /Thumb is stripped', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const outPath = join(testInfo.outputDir, 'vector-out.pdf');
+  await page.goto('./tools/editor');
+  await page.setInputFiles('input[type="file"]', 'tests/fixtures/fixture-vector-secret.pdf');
+  await expect(page.getByTestId('editor-overlay')).toBeVisible({ timeout: 30_000 });
+  // Page 1 paints a filled rect at visual 100..300 x 700..760 (595x842).
+  await markBand(page, 0.15, 0.52, 0.08, 0.19);
+  await page.locator('textarea').fill('VECTOR-THUMB-SECRET');
+  await page.getByRole('button', { name: 'Xác nhận che đi' }).click();
+  const download = await page.waitForEvent('download', { timeout: 120_000 });
+  await download.saveAs(outPath);
+
+  // /Thumb (marker string) is gone from every page.
+  const { PDFDocument, PDFName } = await import('pdf-lib');
+  const bytes = new Uint8Array(readFileSync(outPath));
+  const doc = await PDFDocument.load(bytes);
+  for (const p of doc.getPages()) {
+    expect(p.node.get(PDFName.of('Thumb'))).toBeUndefined();
+    expect(p.node.get(PDFName.of('PieceInfo'))).toBeUndefined();
+  }
+  expect(Buffer.from(bytes).includes(Buffer.from('VECTOR-THUMB-SECRET'))).toBe(false);
+
+  // Page 1 is a raster now: no extractable text at all.
+  const pages = await extractionOf(outPath);
+  expect(pages[0]!.replace(/\s+/g, '')).toBe('');
+
+  // Pixel leg: the painted mark region is uniformly black.
+  const img = await renderedPage(outPath, 1);
+  const spread = regionSpread(img, { nx: 0.15, nyTop: 0.08, nw: 0.37, nh: 0.11 });
+  expect(spread).toBeLessThanOrEqual(40);
+});

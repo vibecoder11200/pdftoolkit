@@ -58,9 +58,14 @@ const encoder = new TextEncoder();
 function clampUtf8(value: string, maxBytes: number): string {
   if (maxBytes <= 0) return '';
   if (encoder.encode(value).length <= maxBytes) return value;
-  let cut = value.length;
-  while (cut > 1 && encoder.encode(value.slice(0, cut)).length > maxBytes) cut--;
-  return value.slice(0, cut);
+  // Code-point walk: slicing by UTF-16 units can split a surrogate pair
+  // (v0.13 P3-8) — a lone surrogate corrupts the entry name in other tools.
+  let out = '';
+  for (const ch of value) {
+    if (encoder.encode(out + ch).length > maxBytes) break;
+    out += ch;
+  }
+  return out;
 }
 
 /*

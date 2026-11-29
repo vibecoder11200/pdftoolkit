@@ -47,10 +47,37 @@ pub fn validate_basename(name: &str) -> Result<(), String> {
     if name.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f) {
         return Err("control characters refused".into());
     }
-    if name.len() > 240 {
+    // Length is defined in UTF-16 UNITS (MAX_BASENAME=240 in delivery-names.ts).
+    // The old byte count refused long Vietnamese names (3 bytes/char) that the
+    // JS side accepts (v0.13 P3 Rust hardening).
+    if name.encode_utf16().count() > 240 {
         return Err("basename too long".into());
     }
+    // Windows treats `NUL.tar.gz` as NUL: the FIRST dotted segment is the
+    // device stem.
+    let stem = name.split('.').next().unwrap_or(name);
+    if is_reserved_stem(stem) {
+        return Err("reserved device name".into());
+    }
     Ok(())
+}
+
+/// Windows reserved device names, including the superscript COM¹/²/³ and
+/// LPT¹/²/³ forms (case-insensitive ASCII; superscripts compare literally).
+fn is_reserved_stem(stem: &str) -> bool {
+    let trimmed = stem.trim_end_matches([' ', '.']);
+    let upper = trimmed.to_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    for n in 1..=9 {
+        if upper == format!("COM{n}") || upper == format!("LPT{n}") {
+            return true;
+        }
+    }
+    ["COM\u{00b9}", "COM\u{00b2}", "COM\u{00b3}", "LPT\u{00b9}", "LPT\u{00b2}", "LPT\u{00b3}"]
+        .iter()
+        .any(|r| upper == *r)
 }
 
 /* ------------------------------ held dirs --------------------------------- */
@@ -455,6 +482,8 @@ pub struct ActiveSession {
     /// write error and on end. Only names WE created are ever deleted.
     pub partials: Vec<String>,
     pub created_at: Instant,
+    /// Last successful write; TTL counts IDLE time, not session age.
+    pub last_write_at: Instant,
 }
 
 /// App-managed save sessions (one active batch at a time). The map holds the
@@ -474,13 +503,15 @@ impl SaveWriterState {
         let dir = HeldDir::open(Path::new(path)).map_err(|e| e.to_string())?;
         let token = new_token();
         let mut sessions = self.sessions.lock().expect("save sessions lock");
-        // Replace expired/other sessions (drop closes their handles).
-        sessions.retain(|_, s| s.created_at.elapsed() < SESSION_IDLE_TTL);
+        // Replace IDLE-expired sessions (drop closes their handles).
+        sessions.retain(|_, s| s.last_write_at.elapsed() < SESSION_IDLE_TTL);
+        let now = Instant::now();
         sessions.insert(token.clone(), ActiveSession {
             token: token.clone(),
             dir,
             partials: Vec::new(),
-            created_at: Instant::now(),
+            created_at: now,
+            last_write_at: now,
         });
         Ok(token)
     }
@@ -505,7 +536,7 @@ impl SaveWriterState {
         validate_basename(name)?;
         let mut sessions = self.sessions.lock().expect("save sessions lock");
         let session = sessions.get_mut(token).ok_or_else(|| "no such save session".to_string())?;
-        if session.created_at.elapsed() >= SESSION_IDLE_TTL {
+        if session.last_write_at.elapsed() >= SESSION_IDLE_TTL {
             return Err("save session expired".into());
         }
         write_session_file(session, name, bytes)
@@ -574,10 +605,11 @@ fn cleanup_partials(dir: &HeldDir, partials: &mut Vec<String>) {
 
 /// Display-only join for the report path (never used to address a write).
 fn join_display(root: &str, name: &str) -> String {
+    let sep = std::path::MAIN_SEPARATOR;
     if root.ends_with('/') || root.ends_with('\\') {
         format!("{root}{name}")
     } else {
-        format!("{root}\\{name}")
+        format!("{root}{sep}{name}")
     }
 }
 
@@ -642,6 +674,7 @@ fn write_session_file(
         }
         match publish_with_suffix(&session.dir, &temp_file, &temp_name, name) {
             Ok(published) => {
+                session.last_write_at = Instant::now();
                 let display =
                     session.dir.display_root().map(|root| join_display(&root, &published));
                 return Ok(WriteOutcome { ok: true, path: display, error: None });
@@ -670,19 +703,47 @@ pub struct SessionBegin {
     pub path: String,
 }
 
+/// Typed begin failure: Cancel is not an I/O error (v0.13 P3 Rust hardening).
+#[derive(serde::Serialize)]
+pub enum SaveBeginError {
+    Cancelled,
+    Io(String),
+}
+
+/// The folder dialog now runs INSIDE Rust on a dedicated thread — the webview
+/// never names the write directory for a multi-file batch (the command takes
+/// no path). `SaveWriterState::begin(path)` stays pure/testable.
 #[tauri::command]
-pub async fn save_session_begin(
-    state: tauri::State<'_, SaveWriterState>,
-    path: String,
-) -> Result<SessionBegin, String> {
-    let token = state.begin(&path)?;
-    Ok(SessionBegin { token, path })
+pub async fn save_session_begin(app: tauri::AppHandle) -> Result<SessionBegin, SaveBeginError> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        app2.dialog().file().blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| SaveBeginError::Io(e.to_string()))?;
+    let Some(file_path) = picked else {
+        return Err(SaveBeginError::Cancelled);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| SaveBeginError::Io(e.to_string()))?
+        .to_string_lossy()
+        .to_string();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app2.state::<SaveWriterState>();
+        state.begin(&path).map(|token| SessionBegin { token, path }).map_err(SaveBeginError::Io)
+    })
+    .await
+    .map_err(|e| SaveBeginError::Io(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn save_session_write(
+    app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
-    state: tauri::State<'_, SaveWriterState>,
 ) -> Result<WriteOutcome, String> {
     use tauri::ipc::InvokeBody;
     let headers = request.headers();
@@ -697,10 +758,20 @@ pub async fn save_session_write(
         .ok_or("missing name header")?;
     let name = percent_decode(raw_name)?;
     let bytes = match request.body() {
+        // Borrowed raw body: one copy is inherent to the IPC request API (the
+        // plan's "move the Vec" is not expressible while the body is borrowed).
         InvokeBody::Raw(bytes) => bytes.clone(),
         InvokeBody::Json(_) => return Err("raw byte body required".into()),
     };
-    state.write_file(&token, &name, &bytes)
+    // Blocking I/O never runs on the async runtime thread; the mutex is held
+    // only inside the blocking closure.
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<SaveWriterState>();
+        state.write_file(&token, &name, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -981,5 +1052,48 @@ mod tests {
             String::from_utf8_lossy(&out.stderr),
             cmd
         );
+    }
+
+    #[test]
+    fn basename_reserved_devices_and_utf16_length() {
+        // 100 Vietnamese chars = 100 UTF-16 units but 300 UTF-8 bytes: the
+        // old byte check refused names the JS layer accepts.
+        let long_vn = "ộ".repeat(100);
+        assert!(validate_basename(&format!("{long_vn}.pdf")).is_ok());
+        assert!(validate_basename(&"a".repeat(240)).is_ok());
+        assert!(validate_basename(&"a".repeat(241)).is_err());
+        for name in [
+            "CON", "con.pdf", "NUL.txt", "COM1.pdf", "LPT9.java", "COM\u{00b9}.pdf",
+            "LPT\u{00b3}.txt", "COM1 .txt", "CON .pdf", "NUL.tar.gz",
+        ] {
+            assert!(validate_basename(name).is_err(), "{name} must be reserved");
+        }
+        assert!(validate_basename("COM10.pdf").is_ok());
+        assert!(validate_basename("contract.pdf").is_ok());
+    }
+
+    #[test]
+    fn ttl_counts_idle_time_since_last_write() {
+        let root = unique_root("ttl");
+        let chosen = root.join("chosen");
+        std::fs::create_dir_all(&chosen).unwrap();
+        let state = SaveWriterState::new();
+        let token = state.begin(&chosen.to_string_lossy()).unwrap();
+        assert!(state.write_file(&token, "a.txt", b"x").unwrap().ok);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            sessions.get_mut(&token).unwrap().last_write_at =
+                Instant::now() - Duration::from_secs(540);
+        }
+        // 9 idle minutes: the previous write refreshed the clock, still valid.
+        assert!(state.write_file(&token, "b.txt", b"y").unwrap().ok);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            sessions.get_mut(&token).unwrap().last_write_at =
+                Instant::now() - Duration::from_secs(660);
+        }
+        assert!(state.write_file(&token, "c.txt", b"z").is_err());
+        state.end(&token);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
