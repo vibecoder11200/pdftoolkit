@@ -97,10 +97,11 @@ function purgeAgedShareBatches(): void {
 function enqueueShareFiles(files: File[]): void {
   purgeAgedShareBatches();
   shareBatchSeq += 1;
+  const now = Date.now();
   shareQueue.push({
-    id: `share-${Date.now()}-${shareBatchSeq}`,
+    id: `share-${now}-${shareBatchSeq}`,
     files,
-    at: Date.now(),
+    at: now,
     inFlightByClient: new Map(),
   });
   while (shareQueue.length > SHARE_QUEUE_MAX) shareQueue.shift();

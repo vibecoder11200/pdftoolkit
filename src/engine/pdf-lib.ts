@@ -219,9 +219,10 @@ export interface FormInspectResult {
 }
 
 /**
- * Inspects the AcroForm of a PDF without modifying it. Loads through loadDoc: owner-permission-only input is normalized,
- * a real user password throws the typed PdfLockedError (mapped by the UI). Never calls getForm() when no /AcroForm exists — that
- * accessor would lazily CREATE one on the loaded doc.
+ * Inspects the AcroForm of a PDF without modifying it. Loads through loadDoc:
+ * owner-permission-only input is normalized, a real user password throws the
+ * typed PdfLockedError (mapped by the UI). Never calls getForm() when no
+ * /AcroForm exists — that accessor would lazily CREATE one on the loaded doc.
  */
 export async function inspectFormFields(bytes: Uint8Array): Promise<FormInspectResult> {
   const { PDFName, PDFDict, PDFString, PDFHexString, PDFRef, PDFArray, PDFTextField } =
@@ -496,10 +497,11 @@ function setDaSize(dict: import('pdf-lib').PDFDict, da: string, size: number): v
 
 /**
  * Inspects every AcroForm field — text, checkbox, radio, dropdown, option
- * list, signature — without modifying the document. Loads through loadDoc: owner-permission-only input is normalized,
- * a real user password throws the typed PdfLockedError (mapped by the UI). Refuses XFA exactly like inspectFormFields: pdf-lib
- * deletes /XFA as unsupported the moment getForm() runs, so the XFA check
- * must precede any form access.
+ * list, signature — without modifying the document. Loads through loadDoc:
+ * owner-permission-only input is normalized, a real user password throws the
+ * typed PdfLockedError (mapped by the UI). Refuses XFA exactly like
+ * inspectFormFields: pdf-lib deletes /XFA as unsupported the moment getForm()
+ * runs, so the XFA check must precede any form access.
  */
 export async function inspectFormFieldsAll(bytes: Uint8Array): Promise<FormInspectResultAll> {
   const pdfLib = await import('pdf-lib');
@@ -1119,8 +1121,9 @@ function stampImageOnPage(
  * through visibleGeometry/visualToPageSpace, so a "top-right" stamp lands
  * top-right on screen for every /Rotate × CropBox combination (property-test
  * matrix in tests/watermark-engine.spec.ts, pdf.js as the independent
- * oracle). Loads through loadDoc: owner-permission-only input is normalized, and a real
- * user password throws the typed PdfLockedError the UI maps to its unlock flow.
+ * oracle). Loads through loadDoc: owner-permission-only input is normalized;
+ * a real user password throws the typed PdfLockedError the UI maps to its
+ * unlock flow.
  */
 export async function stampWatermark(
   bytes: Uint8Array,
@@ -1168,7 +1171,8 @@ export async function stampWatermark(
  * Renders `template` per in-scope page (renderPageTemplate — pure module,
  * zero pdf-lib imports) and draws the result through the same rotation-aware
  * placement primitives as stampWatermark. {n} = actual page number +
- * (startNumber − 1); {total} = full page count regardless of scope. Same loadDoc + scope-clamping contract as stampWatermark.
+ * (startNumber − 1); {total} = full page count regardless of scope. Same
+ * loadDoc + scope-clamping contract as stampWatermark.
  */
 export async function applyPageNumbers(
   bytes: Uint8Array,
@@ -1542,7 +1546,8 @@ function removeWatermarkBlocks(doc: PDFDocument, cfg: WmRemoveConfig): number {
  * spike's matching rules. Structural keys count over ALL pages (a watermark
  * is a doc-wide repetition; scoping narrows REMOVAL only, never the
  * watermark-ness signal). Typed failures: WatermarkNotFoundError (nothing
- * matched), WatermarkParseError (parse anomaly — output untouched). Loads through loadDoc (owner-only normalized; real passwords throw
+ * matched), WatermarkParseError (parse anomaly — output untouched). Loads
+ * through loadDoc (owner-only normalized; real passwords throw
  * PdfLockedError).
  */
 export async function removeWatermark(
@@ -2133,8 +2138,8 @@ function redactBlockShows(block: string): RedactShow[] {
 function redactCtmBefore(
   toks: RedactToken[],
   offset: number,
-  startCtm: number[] = [1, 0, 0, 1, 0, 0],
-  startStack: number[][] = [],
+  startCtm: number[],
+  startStack: number[][],
 ): number[] {
   const stack: number[][] = startStack.map((m) => m.slice());
   let ctm = startCtm.slice();
@@ -2336,7 +2341,6 @@ function redactSurgicalRemove(
   return { refusedPages, removedBlocks };
 }
 
-
 // ─────────────────────── vector probe (v0.13 audit P1-4) ───────────────────────
 
 export interface RedactVectorProbeResult {
@@ -2392,9 +2396,7 @@ export async function redactVectorProbe(
     const hits = (x0: number, y0: number, x1: number, y1: number): boolean =>
       rects.some((r) => x0 < r.x1 && x1 > r.x0 && y0 < r.y1 && y1 > r.y0);
 
-    const resDict = doc.context.lookup(
-      page.node.getInheritableAttribute(PDFName.of('Resources')) ?? undefined,
-    );
+    const resDict = doc.context.lookup(page.node.getInheritableAttribute(PDFName.of('Resources')));
     const xobjDict =
       resDict instanceof PDFDict ? doc.context.lookup(resDict.get(PDFName.of('XObject'))) : undefined;
 
@@ -2500,6 +2502,7 @@ export async function redactVectorProbe(
             if (path) {
               const scale = Math.max(Math.hypot(ctm[0], ctm[1]), Math.hypot(ctm[2], ctm[3]));
               const pad = lineWidth > 0 ? (lineWidth * scale) / 2 : 0;
+              // TS CFA sees `path` as only-null here (addPt assigns it) — widen.
               const box = path as { x0: number; y0: number; x1: number; y1: number };
               if (hits(box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)) flag(s.page);
             }
@@ -3245,11 +3248,10 @@ export async function redactFinalize(
   const { PDFDocument, PDFName, PDFDict } = pdfLib;
   const secrets = spec.secrets.map((s) => s.trim()).filter((s) => s.length > 0);
   if (secrets.length === 0) throw new RedactRefusedError('No redaction marks were provided.');
-  const loaded = await loadDocInternal(bytes);
-  const doc = loaded.doc;
+  const { doc, normalizedBytes } = await loadDocInternal(bytes);
   // Census must parse the SAME normalized bytes: passing the original would
   // run a second qpdf decrypt inside the same run (v0.13 audit).
-  const sourceBytes = loaded.normalizedBytes ?? bytes;
+  const sourceBytes = normalizedBytes ?? bytes;
   const pageCount = doc.getPageCount();
   const clamp = (p: number): number | null => (Number.isInteger(p) && p >= 1 && p <= pageCount ? p : null);
 

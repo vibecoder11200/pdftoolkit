@@ -78,13 +78,14 @@ export function useDelivery(): UseDeliveryApi {
         setReport(null);
         return { overall: 'cancelled', entries: [] } satisfies DeliveryReport;
       }
+      const saved = isDesktopSaveAvailable();
       const result: DeliveryReport = {
-        overall: isDesktopSaveAvailable() ? 'complete' : 'dispatched',
+        overall: saved ? 'complete' : 'dispatched',
         entries: [
           {
             artifactId: entry.artifactId!,
             filename,
-            status: isDesktopSaveAvailable() ? 'saved' : 'dispatched',
+            status: saved ? 'saved' : 'dispatched',
           },
         ],
       };

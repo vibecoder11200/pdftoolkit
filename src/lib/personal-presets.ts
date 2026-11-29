@@ -59,6 +59,7 @@ export class PresetImportError extends Error {
 }
 
 const JSON_UNSAFE = /"(__proto__|constructor|prototype)"\s*:/;
+const SECRET_KEY = /password|secret|token|key material|privatekey|apikey|api_key/i;
 
 /** JSON-safety + secret-scan gate for step options. */
 function assertOptionsSafe(options: unknown): void {
@@ -74,7 +75,6 @@ function assertOptionsSafe(options: unknown): void {
   }
   // Secret posture: keys hinting at secret carriers are refused (values
   // can never carry File/bytes through the JSON gate anyway).
-  const SECRET_KEY = /password|secret|token|key material|privatekey|apikey|api_key/i;
   const walk = (v: unknown, depth: number): void => {
     if (depth > 3 || v === null || typeof v !== 'object') return;
     if (Array.isArray(v)) {

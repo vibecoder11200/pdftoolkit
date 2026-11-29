@@ -33,7 +33,6 @@ const TRANSITIONS: Record<QueueItemState, QueueItemState[]> = {
   succeeded: [],
   failed: ['queued'],
   cancelled: [],
-  // paused: ['running', 'cancelled'] above — resume re-queues (v0.13)
 };
 
 export class IllegalTransitionError extends Error {

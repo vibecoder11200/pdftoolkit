@@ -49,14 +49,12 @@ export async function saveBytesDesktop(
 export type DesktopSaveEntry = { bytes: Uint8Array; filename: string; artifactId?: string };
 
 /**
- * Phase-3 multi-output save: ONE native directory picker
- * (plugin-dialog `open` with directory:true — the real dialog, mockable in
- * desktop e2e), then the Rust session writer. The picked path crosses IPC
- * exactly once, at begin; every write is token + basename + raw bytes
- * (plugin-fs's raw-body invoke pattern), so a non-chosen sibling/home path
- * is structurally unaddressable at write time. Per-entry failures continue
- * the batch; `save_session_end` always runs in finally; a begin failure
- * leaves no session to end. Cancel ⇒ { cancelled, [] }.
+ * Phase-3 multi-output save: the native directory picker runs INSIDE Rust
+ * (`save_session_begin`), so the chosen path never enters the webview; every
+ * write is token + basename + raw bytes (plugin-fs's raw-body invoke
+ * pattern), so a non-chosen sibling/home path is structurally unaddressable
+ * at write time. Per-entry failures continue the batch; `save_session_end`
+ * always runs in finally; a begin failure leaves no session to end. Cancel ⇒ { cancelled, [] }.
  */
 export async function saveSessionMulti(
   entries: DesktopSaveEntry[],

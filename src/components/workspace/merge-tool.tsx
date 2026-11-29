@@ -140,6 +140,7 @@ export function MergeTool() {
 
   const kept = pages.filter((p) => !deselected.has(p.uuid));
   const totalBytes = files.reduce((a, f) => a + f.file.size, 0);
+  const hasFileError = fileErrors.some((v) => v !== null);
 
   const run = async (dest: 'download' | 'pick' = 'download') => {
     setRunError(null);
@@ -204,17 +205,17 @@ export function MergeTool() {
           <DecryptedNotice show={wasDecrypted} />
           <Button
             onClick={() => void run()}
-            disabled={kept.length === 0 || probePending || fileErrors.some((v) => v !== null)}
+            disabled={kept.length === 0 || probePending || hasFileError}
             disabledReason={probePending ? t('merge.probing') : t('a11y.need_file')}
           >
             {t('merge.cta')}
           </Button>
           <SaveElsewhereButton
-            disabled={kept.length === 0 || probePending || fileErrors.some((v) => v !== null)}
+            disabled={kept.length === 0 || probePending || hasFileError}
             onClick={() => void run('pick')}
           />
           {probePending ? <span className="text-[13px] text-text-muted">{t('merge.probing')}</span> : null}
-          {fileErrors.some((v) => v !== null) ? (
+          {hasFileError ? (
             <div className="flex flex-col gap-2">
               <span className="text-[13px] text-danger">{t('merge.err_intake')}</span>
               {fileErrors.some((v) => v === 'locked') ? (
@@ -226,10 +227,11 @@ export function MergeTool() {
                 variant="secondary"
                 disabled={probePending}
                 onClick={() => {
-                  const bad = new Set(
-                    fileErrors.map((v, i) => (v !== null ? i : -1)).filter((i) => i >= 0),
-                  );
-                  [...bad].sort((a, b) => b - a).forEach((i) => removeAt(i));
+                  fileErrors
+                    .map((v, i) => (v !== null ? i : -1))
+                    .filter((i) => i >= 0)
+                    .sort((a, b) => b - a)
+                    .forEach((i) => removeAt(i));
                 }}
               >
                 {t('merge.remove_bad')}

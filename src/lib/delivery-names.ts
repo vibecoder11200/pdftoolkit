@@ -49,7 +49,7 @@ function nameError(name: string): NameError | null {
   if (name.includes('/') || name.includes('\\')) return 'separator';
   if (CONTROL.test(name)) return 'control';
   if (INVALID_CHARS.test(name)) return 'invalid-char';
-  const stem = name.split('.')[0] ?? name; // first segment (NUL.tar.gz === NUL)
+  const stem = name.split('.')[0]; // first segment (NUL.tar.gz === NUL)
   if (RESERVED.has(stem.replace(/[. ]+$/, '').toUpperCase())) return 'reserved';
   if (/[. ]$/.test(name)) return 'trailing-dot-space';
   if (name.length > MAX_BASENAME) return 'too-long';

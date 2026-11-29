@@ -511,7 +511,7 @@ export function FillFormTool() {
             clear();
             setDecrypted(null);
             setEncrypted(false);
-                    setProgress(null);
+            setProgress(null);
             setRunError(null);
             setSucceeded(false);
             setFlatten(false);
