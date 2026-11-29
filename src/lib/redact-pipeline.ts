@@ -271,11 +271,18 @@ export async function runRedactionPipeline(
   // removal tier cannot strip painting ops; clip is never an option because
   // the bytes would survive — orphan rule). Over-refusal → raster.
   if (plan.surgical.length > 0) {
-    const { redactVectorProbe } = await import('../engine/pdf-lib');
     hooks.onPhase?.('detect', 0, 1);
-    const probe = await redactVectorProbe(bytes, plan.surgical);
+    // Worker op (v0.13 review H2): never parse/decrypt on the main thread.
+    const probe = await engine.redactVectorProbe(bytes, plan.surgical);
     hooks.onPhase?.('detect', 1, 1);
     if (probe.vectorPages.length > 0) {
+      const extra = probe.vectorPages.filter((p) => !plan.rasterPages.includes(p));
+      if (plan.rasterPages.length + extra.length > REDACT_RASTER_BUDGET) {
+        const { RedactRefusedError } = await import('../engine/pdf-lib');
+        throw new RedactRefusedError(
+          `Vector content under marks requires rasterizing ${plan.rasterPages.length + extra.length} pages (budget ${REDACT_RASTER_BUDGET}); switch to raster mode to confirm.`,
+        );
+      }
       plan = {
         ...plan,
         surgical: plan.surgical.filter((s) => !probe.vectorPages.includes(s.page)),

@@ -119,6 +119,10 @@ export function MergeTool() {
     // (split-probe pattern: an enabled CTA must never decide on stale counts).
     // The ref MUST clear when the probe settles — run()'s await loop would
     // otherwise spin forever on a resolved promise (e2e caught this).
+    // Clear index-keyed errors synchronously: they belong to the PREVIOUS
+    // file list and would remove the wrong row during re-probe (review M1).
+    setFileErrors([]);
+    fileErrorsRef.current = [];
     const probe = loadCounts(files.map((f) => ({ bytes: f.bytes })));
     probeRef.current = probe;
     void probe.finally(() => {
@@ -220,6 +224,7 @@ export function MergeTool() {
               ) : null}
               <Button
                 variant="secondary"
+                disabled={probePending}
                 onClick={() => {
                   const bad = new Set(
                     fileErrors.map((v, i) => (v !== null ? i : -1)).filter((i) => i >= 0),

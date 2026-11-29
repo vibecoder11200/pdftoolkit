@@ -227,10 +227,11 @@ export function WatermarkTool() {
         setProgress(null); // picker cancelled — not an error
       }
     } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
       setRunError(
         engineErrorDetail(
           e,
-          mapLoadError(e, t, 'watermark.err_failed'),
+          mapLoadError(e, t, 'watermark.err_failed', { message }),
           { title: t('watermark.err_crashed'), detail: t('watermark.err_crashed_detail') },
           () => void run(dest),
         ),
@@ -268,10 +269,11 @@ export function WatermarkTool() {
       setRunError(e instanceof Error ? e.message : String(e));
       return;
     }
+    const message = e instanceof Error ? e.message : String(e);
     setRunError(
       engineErrorDetail(
         e,
-        mapLoadError(e, t, 'watermark.remove_err_failed'),
+        mapLoadError(e, t, 'watermark.remove_err_failed', { message }),
         { title: t('watermark.err_crashed'), detail: t('watermark.err_crashed_detail') },
         () => void runRemove(dest),
       ),

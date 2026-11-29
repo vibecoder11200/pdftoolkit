@@ -100,7 +100,7 @@ export async function loadPdf(bytes: Uint8Array): Promise<{ info: PdfInfo }> {
     pageNumber: i + 1,
     width: page.getWidth(),
     height: page.getHeight(),
-    rotation: page.getRotation().angle,
+    rotation: ((page.getRotation().angle % 360) + 360) % 360,
   }));
   return {
     info: {
@@ -1797,6 +1797,7 @@ export async function redactCensus(bytes: Uint8Array): Promise<RedactCensusRepor
     }
   }
   if (doc.catalog.get(PDFName.of('Metadata'))) docChannels.push('xmp');
+  if (doc.catalog.get(PDFName.of('PieceInfo'))) docChannels.push('pieceinfo:catalog');
   if (doc.catalog.get(PDFName.of('Outlines'))) docChannels.push('outlines');
   const names = doc.context.lookup(doc.catalog.get(PDFName.of('Names')));
   if (names instanceof PDFDict) {
@@ -2129,9 +2130,14 @@ function redactBlockShows(block: string): RedactShow[] {
 }
 
 /** CTM at a given byte offset (q/Q/cm replay over the token stream prefix). */
-function redactCtmBefore(toks: RedactToken[], offset: number): number[] {
-  const stack: number[][] = [];
-  let ctm = [1, 0, 0, 1, 0, 0];
+function redactCtmBefore(
+  toks: RedactToken[],
+  offset: number,
+  startCtm: number[] = [1, 0, 0, 1, 0, 0],
+  startStack: number[][] = [],
+): number[] {
+  const stack: number[][] = startStack.map((m) => m.slice());
+  let ctm = startCtm.slice();
   for (let i = 0; i < toks.length && toks[i].i < offset; i += 1) {
     const tok = toks[i];
     if (tok.t !== 'op') continue;
@@ -2139,7 +2145,7 @@ function redactCtmBefore(toks: RedactToken[], offset: number): number[] {
     else if (tok.v === 'Q') ctm = stack.pop() ?? ctm;
     else if (tok.v === 'cm') {
       const pending = redactPendingNums(toks, i);
-      if (pending.length >= 6) ctm = redactMul(pending.slice(-6), ctm);
+      if (pending.length >= 6) ctm = redactMul(ctm, pending.slice(-6));
     }
   }
   return ctm;
@@ -2152,6 +2158,34 @@ interface RedactStreamOp {
 
 function redactPageStreams(doc: PDFDocument, page: import('pdf-lib').PDFPage): RedactStreamOp[] {
   return pageContentStreams(doc, page).map(({ stream, flate }) => ({ stream, flate }));
+}
+
+function redactStreamStartStates(
+  texts: string[],
+): { ctm: number[]; stack: number[][] }[] | null {
+  const starts: { ctm: number[]; stack: number[][] }[] = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack: number[][] = [];
+  for (const text of texts) {
+    let toks: RedactToken[];
+    try {
+      toks = redactTokenize(text);
+    } catch {
+      return null;
+    }
+    starts.push({ ctm: ctm.slice(), stack: stack.map((m) => m.slice()) });
+    for (let i = 0; i < toks.length; i += 1) {
+      const tok = toks[i];
+      if (tok.t !== 'op') continue;
+      if (tok.v === 'q') stack.push(ctm.slice());
+      else if (tok.v === 'Q') ctm = stack.pop() ?? ctm;
+      else if (tok.v === 'cm') {
+        const p = redactPendingNums(toks, i);
+        if (p.length >= 6) ctm = redactMul(ctm, p.slice(-6));
+      }
+    }
+  }
+  return starts;
 }
 
 // ─────────────────────────── surgical walker ───────────────────────────
@@ -2207,12 +2241,19 @@ function redactSurgicalRemove(
       rectsUser.some((r) => b.x < r.x1 && b.x + b.w > r.x0 && b.y < r.y1 && b.y + b.h > r.y0);
 
     let pageRefused = false;
-    for (const { stream, flate } of redactPageStreams(doc, page)) {
-      const text = redactStreamText(stream);
-      if (text === null) {
-        pageRefused = true;
-        continue;
-      }
+    const ops = redactPageStreams(doc, page);
+    const texts: string[] = [];
+    for (const { stream } of ops) {
+      const t = redactStreamText(stream);
+      if (t === null) pageRefused = true;
+      texts.push(t ?? '');
+    }
+    const starts = pageRefused ? null : redactStreamStartStates(texts);
+    if (!starts) pageRefused = true;
+    for (let si = 0; si < ops.length; si += 1) {
+      if (!starts) break;
+      const { stream, flate } = ops[si]!;
+      const text = texts[si]!;
       const toks = redactTokenize(text);
       let btIdx = -1;
       for (const tok of toks) {
@@ -2224,7 +2265,7 @@ function redactSurgicalRemove(
         const blockStart = btIdx;
         const block = text.slice(btIdx, tok.i + 2);
         btIdx = -1;
-        const ctm = redactCtmBefore(toks, blockStart);
+        const ctm = redactCtmBefore(toks, blockStart, starts[si]!.ctm, starts[si]!.stack);
         let shows: RedactShow[];
         try {
           shows = redactBlockShows(block);
@@ -2351,10 +2392,30 @@ export async function redactVectorProbe(
     const hits = (x0: number, y0: number, x1: number, y1: number): boolean =>
       rects.some((r) => x0 < r.x1 && x1 > r.x0 && y0 < r.y1 && y1 > r.y0);
 
-    const resDict = doc.context.lookup(page.node.get(PDFName.of('Resources')));
+    const resDict = doc.context.lookup(
+      page.node.getInheritableAttribute(PDFName.of('Resources')) ?? undefined,
+    );
     const xobjDict =
       resDict instanceof PDFDict ? doc.context.lookup(resDict.get(PDFName.of('XObject'))) : undefined;
 
+    // Contents arrays are ONE logical stream: CTM/q-Q/path state carries
+    // across stream boundaries (v0.13 review C2).
+    let ctm = [1, 0, 0, 1, 0, 0];
+    let lineWidth = 1;
+    const stack: { ctm: number[]; lineWidth: number }[] = [];
+    // Path points are converted to PAGE space the moment they are emitted:
+    // the CTM at painting time applies to the path as a whole.
+    let path: { x0: number; y0: number; x1: number; y1: number } | null = null;
+    const addPt = (x: number, y: number): void => {
+      const p = redactApply(ctm, x, y);
+      if (!path) path = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+      else {
+        path.x0 = Math.min(path.x0, p.x);
+        path.y0 = Math.min(path.y0, p.y);
+        path.x1 = Math.max(path.x1, p.x);
+        path.y1 = Math.max(path.y1, p.y);
+      }
+    };
     for (const { stream } of redactPageStreams(doc, page)) {
       const text = redactStreamText(stream);
       if (text === null) {
@@ -2368,22 +2429,6 @@ export async function redactVectorProbe(
         flag(s.page);
         continue;
       }
-      let ctm = [1, 0, 0, 1, 0, 0];
-      let lineWidth = 1;
-      const stack: { ctm: number[]; lineWidth: number }[] = [];
-      // Path points are converted to PAGE space the moment they are emitted:
-      // the CTM at painting time applies to the path as a whole.
-      let path: { x0: number; y0: number; x1: number; y1: number } | null = null;
-      const addPt = (x: number, y: number): void => {
-        const p = redactApply(ctm, x, y);
-        if (!path) path = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
-        else {
-          path.x0 = Math.min(path.x0, p.x);
-          path.y0 = Math.min(path.y0, p.y);
-          path.x1 = Math.max(path.x1, p.x);
-          path.y1 = Math.max(path.y1, p.y);
-        }
-      };
       for (let i = 0; i < toks.length; i += 1) {
         const tok = toks[i];
         if (tok.t !== 'op') continue;
@@ -2401,7 +2446,7 @@ export async function redactVectorProbe(
           }
           case 'cm': {
             const p = redactPendingNums(toks, i);
-            if (p.length >= 6) ctm = redactMul(p.slice(-6), ctm);
+            if (p.length >= 6) ctm = redactMul(ctm, p.slice(-6));
             else flag(s.page);
             break;
           }
@@ -2580,14 +2625,14 @@ function redactRetireImages(doc: PDFDocument, scope: Map<number, RedactRect[]>):
     const xobjs = doc.context.lookup(res.get(PDFName.of('XObject')));
     if (!(xobjs instanceof PDFDict)) return;
     const kill = new Set<string>();
+    let pendingName: string | null = null;
+    let pendingNums: number[] = [];
+    const stack: number[][] = [];
+    let ctm = [1, 0, 0, 1, 0, 0];
     for (const { stream } of redactPageStreams(doc, page)) {
       const text = redactStreamText(stream);
       if (text === null) continue;
       const toks = redactTokenize(text);
-      let pendingName: string | null = null;
-      let pendingNums: number[] = [];
-      const stack: number[][] = [];
-      let ctm = [1, 0, 0, 1, 0, 0];
       for (const tok of toks) {
         if (tok.t === 'name') {
           pendingName = tok.v;
@@ -2601,7 +2646,7 @@ function redactRetireImages(doc: PDFDocument, scope: Map<number, RedactRect[]>):
         if (tok.t !== 'op') continue;
         if (tok.v === 'q') stack.push(ctm.slice());
         else if (tok.v === 'Q') ctm = stack.pop() ?? ctm;
-        else if (tok.v === 'cm' && pendingNums.length >= 6) ctm = redactMul(pendingNums.slice(-6), ctm);
+        else if (tok.v === 'cm' && pendingNums.length >= 6) ctm = redactMul(ctm, pendingNums.slice(-6));
         else if (tok.v === 'Do' && pendingName) {
           const xo = doc.context.lookup(xobjs.get(PDFName.of(pendingName)));
           if (xo instanceof PDFRawStream && String(xo.dict.get(PDFName.of('Subtype')) ?? '') === '/Image') {
@@ -3039,6 +3084,15 @@ async function redactCollectScopedBlobs(
       for (const [k, v] of pats.entries()) addStream(`${where}/Pattern${k}`, doc.context.lookup(v));
     }
   };
+  const catalogPiece = doc.context.lookup(doc.catalog.get(PDFName.of('PieceInfo')));
+  if (catalogPiece instanceof PDFDict) {
+    for (const [k, v] of catalogPiece.entries()) {
+      const app = doc.context.lookup(v);
+      if (app instanceof PDFDict) {
+        addStream(`Catalog/PieceInfo${k}/Private`, doc.context.lookup(app.get(PDFName.of('Private'))));
+      }
+    }
+  }
   for (const p1 of affectedPages) {
     const page = doc.getPage(p1 - 1);
     const contents = doc.context.lookup(page.node.get(PDFName.of('Contents')) as import('pdf-lib').PDFObject);
@@ -3272,6 +3326,9 @@ export async function redactFinalize(
     page.node.delete(PDFName.of('Thumb'));
     page.node.delete(PDFName.of('PieceInfo'));
   }
+  // /PieceInfo is also legal on the DOCUMENT CATALOG; a catalog-level
+  // Private stream would otherwise survive rewrites (v0.13 review C3).
+  doc.catalog.delete(PDFName.of('PieceInfo'));
   // 6. full rewrite (never incremental) → 7. internal qpdf orphan-GC rewrite
   const rewritten = await doc.save({ useObjectStreams: false });
   let gc: Uint8Array;

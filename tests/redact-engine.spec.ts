@@ -530,3 +530,80 @@ describe('v0.13 vector escalation + /Thumb (audit P1-4)', () => {
     expect(Buffer.from(out.bytes).includes(Buffer.from('VECTOR-THUMB-SECRET'))).toBe(false);
   });
 });
+
+describe('v0.13 review fixes — probe CTM/streams + catalog PieceInfo', () => {
+  const MK = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
+
+  async function rawPageDoc(streams: string[]): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([595, 842]);
+    const refs = streams.map((ops) =>
+      doc.context.register(
+        PDFRawStream.of(doc.context.obj({ Length: ops.length }), Buffer.from(ops, 'latin1')),
+      ),
+    );
+    page.node.set(PDFName.of('Contents'), doc.context.obj(refs));
+    return doc.save({ useObjectStreams: false });
+  }
+
+  it('nested cm compositions use CTM ∘ M (paint bbox is not under-computed)', async () => {
+    const bytes = await rawPageDoc([
+      'q 2 0 0 2 0 0 cm 1 0 0 1 10 0 cm 0 0 0 rg 0 0 100 100 re f Q',
+    ]);
+    // true paint x 20..220; a mark at 215..219 is inside it.
+    const r = await redactVectorProbe(bytes, [{ page: 1, rects: [MK(215, 40, 4, 60)] }]);
+    expect(r.vectorPages).toEqual([1]);
+  });
+
+  it('CTM state carries across a Contents array (split streams)', async () => {
+    const bytes = await rawPageDoc(['q 2 0 0 2 0 0 cm', '0 0 0 rg 0 0 100 100 re f Q']);
+    const r = await redactVectorProbe(bytes, [{ page: 1, rects: [MK(150, 40, 10, 60)] }]);
+    expect(r.vectorPages).toEqual([1]);
+  });
+
+  it('form XObject BBox/Matrix intersecting a mark escalates the page', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([595, 842]);
+    const ctx = doc.context;
+    const formOps = '0 0 0 rg 0 0 200 100 re f';
+    const form = PDFRawStream.of(
+      ctx.obj({
+        Type: PDFName.of('XObject'),
+        Subtype: PDFName.of('Form'),
+        BBox: ctx.obj([0, 0, 200, 100]),
+        Length: formOps.length,
+      }),
+      Buffer.from(formOps, 'latin1'),
+    );
+    const formRef = ctx.register(form);
+    page.node.set(PDFName.of('Resources'), ctx.obj({ XObject: ctx.obj({ Fm0: formRef }) }));
+    const ops = 'q /Fm0 Do Q';
+    page.node.set(
+      PDFName.of('Contents'),
+      ctx.register(PDFRawStream.of(ctx.obj({ Length: ops.length }), Buffer.from(ops, 'latin1'))),
+    );
+    const bytes = await doc.save({ useObjectStreams: false });
+    const r = await redactVectorProbe(bytes, [{ page: 1, rects: [MK(100, 40, 50, 40)] }]);
+    expect(r.vectorPages).toEqual([1]);
+  });
+
+  it('catalog /PieceInfo Private stream is deleted and byte-scanned', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595, 842]);
+    const ctx = doc.context;
+    const secret = 'CATALOG-PIECE-SECRET';
+    const priv = PDFRawStream.of(ctx.obj({ Length: secret.length }), Buffer.from(secret, 'latin1'));
+    doc.catalog.set(
+      PDFName.of('PieceInfo'),
+      ctx.obj({ App: ctx.obj({ LastModified: PDFString.of('D:20260101'), Private: ctx.register(priv) }) }),
+    );
+    const bytes = await doc.save({ useObjectStreams: false });
+    const out = await redactFinalize(bytes, {
+      secrets: [secret],
+      surgical: [{ page: 1, rects: [MK(10, 10, 40, 20)] }],
+    });
+    const back = await PDFDocument.load(out.bytes);
+    expect(back.catalog.get(PDFName.of('PieceInfo'))).toBeUndefined();
+    expect(Buffer.from(out.bytes).includes(Buffer.from(secret))).toBe(false);
+  });
+});

@@ -450,6 +450,7 @@
     "progress_idle": "Add JPG or PNG images, then combine.",
     "err_no_file": "Choose at least one image first.",
     "err_too_large": "File {{name}} is over 200 MB.",
+    "err_too_many_pixels": "Image too large (declared over 100 megapixels) — downscale it first.",
     "err_not_image": "File {{name}} is not a JPG or PNG image.",
     "err_heic": "HEIC/HEIF files are not accepted. Export to JPG/PNG first.",
     "err_failed": "Could not build the PDF: {{message}}"
@@ -1458,6 +1459,8 @@
     "export": "Export JSON",
     "import_ok": "Imported {{count}} chain(s).",
     "import_skipped": "Skipped {{count}} duplicate or over-capacity entries.",
+    "import_quota": "Preset storage is full — delete some presets and retry.",
+    "import_invalid_json": "The JSON file is invalid.",
     "import_error": "Import failed: {{message}}",
     "save_invalid": "Invalid chain: {{message}}",
     "save_error": "Save failed: {{message}}",

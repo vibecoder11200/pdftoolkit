@@ -450,6 +450,7 @@
     "progress_idle": "Thêm ảnh JPG hoặc PNG rồi bấm gộp.",
     "err_no_file": "Hãy chọn ít nhất một ảnh trước.",
     "err_too_large": "File {{name}} vượt quá 200 MB.",
+    "err_too_many_pixels": "Ảnh quá lớn (khai báo quá 100 megapixel) — hãy thu nhỏ trước.",
     "err_not_image": "File {{name}} không phải ảnh JPG hoặc PNG.",
     "err_heic": "Không nhận file HEIC/HEIF. Hãy xuất sang JPG/PNG trước.",
     "err_failed": "Không tạo được PDF: {{message}}"
@@ -1458,6 +1459,8 @@
     "export": "Xuất JSON",
     "import_ok": "Đã nhập {{count}} chuỗi.",
     "import_skipped": "Bỏ qua {{count}} mục trùng hoặc vượt giới hạn lưu trữ.",
+    "import_quota": "Bộ nhớ lưu chuỗi đã đầy — hãy xóa bớt rồi thử lại.",
+    "import_invalid_json": "File JSON không hợp lệ.",
     "import_error": "Nhập thất bại: {{message}}",
     "save_invalid": "Chuỗi không hợp lệ: {{message}}",
     "save_error": "Lưu thất bại: {{message}}",

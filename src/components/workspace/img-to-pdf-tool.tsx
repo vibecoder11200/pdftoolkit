@@ -15,7 +15,7 @@ import { ContinueChip } from './continue-chip';
 import { PresetBanner } from './preset-banner';
 import { useLastOutput } from '../../hooks/use-last-output';
 import { XIcon } from '../ui/icons';
-import { normalizeImageOrientation } from '../../lib/image-intake';
+import { checkImageIntake, normalizeImageOrientation } from '../../lib/image-intake';
 
 const ACCEPT = 'image/jpeg,.jpg,.jpeg,image/png,.png';
 
@@ -54,7 +54,7 @@ export function ImgToPdfTool() {
         setBatchNote(t('home.batch_too_large', { size: formatBytes(outcome.totalBytes, locale) }));
         return;
       }
-      if (outcome.files.length > 0) addFiles(outcome.files);
+      if (outcome.files.length > 0) void addFiles(outcome.files);
       setBatchNote(
         outcome.skippedEmpty > 0
           ? t('home.batch_skipped_empty', { count: outcome.skippedEmpty })
@@ -81,7 +81,7 @@ export function ImgToPdfTool() {
     };
   }, [files]);
 
-  const addFiles = (incoming: File[]) => {
+  const addFiles = async (incoming: File[]) => {
     setError(null);
     const accepted: File[] = [];
     for (const file of incoming) {
@@ -97,6 +97,20 @@ export function ImgToPdfTool() {
         setError({ key: 'img-to-pdf.err_not_image', values: { name: file.name } });
         continue;
       }
+      // Declared-pixel gate BEFORE any decode (review M4 — a forged IHDR
+      // under the byte cap would otherwise OOM createImageBitmap).
+      const head = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
+      const verdict = checkImageIntake(head);
+      if (!verdict.ok) {
+        setError({
+          key:
+            verdict.reason === 'too-many-pixels'
+              ? 'img-to-pdf.err_too_many_pixels'
+              : 'img-to-pdf.err_not_image',
+          values: { name: file.name },
+        });
+        continue;
+      }
       accepted.push(file);
     }
     if (accepted.length > 0) setFiles((prev) => [...prev, ...accepted]);
@@ -108,7 +122,7 @@ export function ImgToPdfTool() {
   // mount-once closure stays correct.
   useEffect(() => {
     const taken = takePendingFiles();
-    if (taken?.files.length) addFiles(taken.files);
+    if (taken?.files.length) void addFiles(taken.files);
   }, [addFiles]);
 
   const removeAt = (index: number) => {
@@ -215,7 +229,7 @@ export function ImgToPdfTool() {
         title={t('img-to-pdf.dropzone_title')}
         hint={t('img-to-pdf.dropzone_hint')}
         accept={ACCEPT}
-        onFiles={(f) => addFiles(f)}
+        onFiles={(f) => void addFiles(f)}
         footer={
           <button
             type="button"

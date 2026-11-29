@@ -90,6 +90,9 @@ export function buildQueueRegistry(): Map<string, QueueOperation> {
       if (!f) throw new Error('repair: missing input');
       if (ctx.shouldStop()) throw new CancelledError();
       const bytes = new Uint8Array(await f.arrayBuffer());
+      // Typed lock classification (PdfLockedError → queue.err_locked) instead
+      // of a raw qpdf exit (v0.13 review M7).
+      await engine.loadPdf(bytes);
       const { runRepair } = await import('./pdf-repair');
       const out = await runRepair(bytes, f.name);
       return [
@@ -111,7 +114,11 @@ export function buildQueueRegistry(): Map<string, QueueOperation> {
       if (!f) throw new Error('compress: missing input');
       const bytes = new Uint8Array(await f.arrayBuffer());
       if (ctx.shouldStop()) throw new CancelledError();
-      const out = await engine.compressVectorPack(bytes);
+      // Preflight for the typed lock error, then compress the NORMALIZED
+      // bytes so an owner-only input yields a plain (unencrypted) output.
+      const { info } = await engine.loadPdf(bytes);
+      const plain = info.wasDecrypted ? await engine.decryptEmptyPassword(bytes) : null;
+      const out = await engine.compressVectorPack(plain ?? bytes);
       ctx.onProgress(0.9);
       const base = f.name.replace(/\.pdf$/i, '');
       return [

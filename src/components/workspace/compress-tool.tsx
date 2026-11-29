@@ -215,16 +215,21 @@ export function CompressTool() {
     setBusy(true);
     setResult(null);
     try {
+      // Owner-only input: normalize ONCE so vector/linearize output is truly
+      // unencrypted (qpdf preserves /Encrypt otherwise — review M5).
+      const inputBytes = wasDecrypted
+        ? ((await engine.decryptEmptyPassword(src.bytes)) ?? src.bytes)
+        : src.bytes;
       if (mode === 'vector') {
         // Mode (a): qpdf --object-streams=generate. Text stays vector.
         setProgress({ value: 20, label: t('compress.progress_working_vector') });
-        const out = await engine.compressVectorPack(src.bytes);
+        const out = await engine.compressVectorPack(inputBytes);
         finish(out, 'vector', src.bytes.byteLength, src.file.name);
       } else if (mode === 'linearize') {
         // Mode (c): fast web view — no compression, deliberately not chained
         // with the vector pack (one qpdf transform per run, per plan).
         setProgress({ value: 20, label: t('compress.progress_working_linearize') });
-        const out = await engine.linearizePdf(src.bytes);
+        const out = await engine.linearizePdf(inputBytes);
         finish(out, 'linearize', src.bytes.byteLength, src.file.name);
       } else if (mode === 'target') {
         // Mode (d) target-size (v0.13.0 phase 1): the SAME raster pipeline

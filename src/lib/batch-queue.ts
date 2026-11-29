@@ -302,6 +302,7 @@ export class BatchQueue {
         this.holding.delete(item.id);
         return;
       }
+      if (item.cancelRequested) throw new CancelledError();
       // DELIVERY with ledger (never duplicate across retry)
       const fresh = item.artifacts.filter((a) => !item.deliveredIds.has(a.artifactId));
       if (fresh.length === 0) {
@@ -340,7 +341,11 @@ export class BatchQueue {
         item.error = e instanceof Error ? e.message : String(e);
       }
     } finally {
-      if (item.state !== 'paused') this.holding.delete(item.id);
+      // ALWAYS release: a parked awaitInput never reaches finally (suspended
+      // inside the executor), so this cannot free a slot that is in use.
+      // The cancelled-picker branch returns while `paused` and used to leak
+      // the slot forever (v0.13 review H1).
+      this.holding.delete(item.id);
       lease.release();
       if (['succeeded', 'failed', 'cancelled', 'paused'].includes(item.state)) {
         void this.pump(); // slot freed (incl. pause): start the next queued item
@@ -355,6 +360,7 @@ export class BatchQueue {
     if (item.state === 'failed') {
       item.pauseRequested = false;
       item.errorKey = undefined;
+      item.error = undefined;
       transition(item, 'queued', this.opts.onChange); // retry from stepIndex + artifacts
       void this.pump();
       return;

@@ -56,8 +56,9 @@ interface ShareBatch {
   id: string;
   files: File[];
   at: number;
-  /** Last postMessage time — suppresses re-sends inside the ACK window. */
-  inFlightAt?: number;
+  /** Per-client last postMessage time — suppresses re-sends to that client
+   * inside the ACK window, without blocking a NEW client. */
+  inFlightByClient: Map<string, number>;
 }
 const SHARE_QUEUE_MAX = 5;
 const SHARE_BATCH_TTL_MS = 10 * 60 * 1000;
@@ -96,7 +97,12 @@ function purgeAgedShareBatches(): void {
 function enqueueShareFiles(files: File[]): void {
   purgeAgedShareBatches();
   shareBatchSeq += 1;
-  shareQueue.push({ id: `share-${Date.now()}-${shareBatchSeq}`, files, at: Date.now() });
+  shareQueue.push({
+    id: `share-${Date.now()}-${shareBatchSeq}`,
+    files,
+    at: Date.now(),
+    inFlightByClient: new Map(),
+  });
   while (shareQueue.length > SHARE_QUEUE_MAX) shareQueue.shift();
 }
 
@@ -109,10 +115,20 @@ function enqueueShareFiles(files: File[]): void {
 async function flushShareQueue(client: Client): Promise<void> {
   purgeAgedShareBatches();
   const now = Date.now();
+  let suppressed = false;
   for (const batch of shareQueue) {
-    if (batch.inFlightAt !== undefined && now - batch.inFlightAt < SHARE_ACK_RESEND_MS) continue;
-    batch.inFlightAt = now;
+    const sentAt = batch.inFlightByClient.get(client.id);
+    if (sentAt !== undefined && now - sentAt < SHARE_ACK_RESEND_MS) {
+      suppressed = true;
+      continue;
+    }
+    batch.inFlightByClient.set(client.id, now);
     client.postMessage({ type: 'SHARE_TARGET_FILES', id: batch.id, files: batch.files });
+  }
+  // No ACK/READY may arrive inside the suppression window: re-arm a timer so
+  // a dropped postMessage cannot strand the batch until the next page load.
+  if (suppressed) {
+    setTimeout(() => void flushShareQueue(client), SHARE_ACK_RESEND_MS);
   }
 }
 

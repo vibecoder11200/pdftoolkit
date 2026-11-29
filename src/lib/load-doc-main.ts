@@ -1,9 +1,10 @@
 /**
  * Main-thread PDF load with the SAME normalize contract as the engine's
- * `loadDoc` (v0.13 audit P1-3). Only the four main-thread pdf-lib consumers
- * use this (metadata, sign, p12 placeholder builds, bookmarks): the decrypt
- * itself still runs inside the engine worker (qpdf MEMFS is worker-owned),
- * so the main thread never instantiates the 1.33MB wasm.
+ * `loadDoc` (v0.13 audit P1-3). Only the MAIN-THREAD pdf-lib consumers use
+ * this: metadata and sign. (p12 runs inside the worker, so it calls `loadDoc`
+ * directly; bookmarks is node/test-side and also uses `loadDoc`.) The decrypt
+ * runs inside the engine worker (qpdf MEMFS is worker-owned), so the main
+ * thread never instantiates the 1.33MB wasm.
  *
  * `bytes` is copied before crossing to the worker — callers keep their file
  * bytes (the engine client transfers large buffers by default).

@@ -502,6 +502,10 @@ function OrganizeTile({
   }, [visible, rendered, source, inst.sourcePage]);
 
   const rot = inst.rotation;
+  // The render already bakes the source /Rotate; CSS adds only the DELTA to
+  // the absolute instance rotation (v0.13 review H3 — no double rotation).
+  const sourceRot = source && inst.sourcePage ? (source.rotations[inst.sourcePage - 1] ?? 0) : 0;
+  const cssRot = ((rot - sourceRot) % 360 + 360) % 360;
   return (
     <div
       ref={wrapRef}
@@ -532,7 +536,7 @@ function OrganizeTile({
             aria-label={t('organize.blank_page')}
           />
         ) : (
-          <div style={{ transform: `rotate(${rot}deg)` }}>
+          <div style={{ transform: `rotate(${cssRot}deg)` }}>
             <canvas ref={canvasRef} className={rendered ? 'block' : 'hidden'} />
             {!rendered ? <div className="h-24 w-16 animate-pulse rounded bg-surface-base" /> : null}
           </div>

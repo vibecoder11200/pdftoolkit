@@ -70,7 +70,14 @@ export async function saveSessionMulti(
     begin = await invoke<{ token: string }>('save_session_begin');
   } catch (err) {
     if (isBeginCancelled(err)) return { overall: 'cancelled', entries: [] };
-    throw err instanceof Error ? err : new Error(String(err));
+    // Tauri serializes Io(String) as { Io: msg } — surface the real detail.
+    const io =
+      typeof err === 'object' && err !== null && 'Io' in err
+        ? String((err as { Io: unknown }).Io)
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    throw new Error(io);
   }
   const { token } = begin;
   try {

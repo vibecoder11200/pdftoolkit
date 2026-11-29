@@ -274,7 +274,7 @@ export function importPresets(text: string): PresetImportReport {
   const existingIds = new Set(existing.map((p) => p.id));
   const accepted: CustomPreset[] = [];
   const skipped: PresetImportReport['skipped'] = [];
-  for (const entry of arr.slice(0, PRESET_STORE_MAX)) {
+  for (const entry of arr) {
     // migrateEntry validates fully — hostile entries throw HERE, before any
     // write (nothing half-imported).
     const preset = migrateEntry(entry as Record<string, unknown>);
@@ -293,7 +293,14 @@ export function importPresets(text: string): PresetImportReport {
     try {
       writeStoreSafe([...existing, ...accepted]);
     } catch (e) {
-      if (e instanceof PresetValidationError) throw new PresetImportError('quota');
+      // localStorage.setItem throws DOMException(QuotaExceededError), not a
+      // PresetValidationError — map BOTH to the translated quota error.
+      if (
+        e instanceof PresetValidationError ||
+        (typeof e === 'object' && e !== null && 'name' in e && String((e as { name: unknown }).name) === 'QuotaExceededError')
+      ) {
+        throw new PresetImportError('quota');
+      }
       throw e;
     }
   }

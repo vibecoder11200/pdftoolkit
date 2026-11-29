@@ -53,7 +53,9 @@ pub fn validate_basename(name: &str) -> Result<(), String> {
     if name.encode_utf16().count() > 240 {
         return Err("basename too long".into());
     }
-    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    // Windows treats `NUL.tar.gz` as NUL: the FIRST dotted segment is the
+    // device stem.
+    let stem = name.split('.').next().unwrap_or(name);
     if is_reserved_stem(stem) {
         return Err("reserved device name".into());
     }
@@ -1062,7 +1064,7 @@ mod tests {
         assert!(validate_basename(&"a".repeat(241)).is_err());
         for name in [
             "CON", "con.pdf", "NUL.txt", "COM1.pdf", "LPT9.java", "COM\u{00b9}.pdf",
-            "LPT\u{00b3}.txt", "COM1 .txt", "CON .pdf",
+            "LPT\u{00b3}.txt", "COM1 .txt", "CON .pdf", "NUL.tar.gz",
         ] {
             assert!(validate_basename(name).is_err(), "{name} must be reserved");
         }

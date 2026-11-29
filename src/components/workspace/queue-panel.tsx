@@ -94,7 +94,6 @@ export function QueuePanel() {
     }
     if (fileRef.current) fileRef.current.value = "";
   };
-  const manyAllowed = queueStore.cardinalityIn(operationId) === "many";
   const stateLabel = (s: string) => t(STATE_KEYS[s] ?? "queue.state_queued");
 
   return (
@@ -137,7 +136,7 @@ export function QueuePanel() {
         ) : null}
         <input
           ref={fileRef}
-          type="file" multiple={manyAllowed} accept="application/pdf"
+          type="file" multiple accept="application/pdf"
           data-testid="queue-input"
           aria-label={t("queue.pick")}
           className="text-[13px] text-text-muted"

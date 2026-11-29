@@ -70,6 +70,9 @@ describe('resolveBatchNames', () => {
     ['com9.pdf', 'reserved'],
     ['LPT1.png', 'reserved'],
     ['lpt7.jpg', 'reserved'],
+    ['NUL.tar.gz', 'reserved'],
+    ['COM¹.pdf', 'reserved'],
+    ['LPT³.txt', 'reserved'],
     ['ok.pdf ', 'trailing-dot-space'],
     ['ok.pdf.', 'trailing-dot-space'],
   ])('rejects %j as %s', (name, error) => {

@@ -9,6 +9,7 @@ import {
   newCustomPreset,
   savePreset,
   importPresets,
+  PresetImportError,
   exportPresets,
   PresetValidationError,
   type CustomPreset,
@@ -132,9 +133,11 @@ export function PresetBuilder({
       onSaved();
     } catch (e) {
       setImportNote(
-        t('pbuilder.import_error', {
-          message: e instanceof Error ? e.message : String(e),
-        }),
+        e instanceof PresetImportError
+          ? t(e.code === 'invalid_json' ? 'pbuilder.import_invalid_json' : 'pbuilder.import_quota')
+          : t('pbuilder.import_error', {
+              message: e instanceof Error ? e.message : String(e),
+            }),
       );
     }
   };

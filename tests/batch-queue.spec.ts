@@ -691,3 +691,25 @@ describe('v0.13 pause / cancel / release (audit P2-1..P2-5)', () => {
     expect(item.errorKey).toBe('queue.err_locked');
   });
 });
+
+describe('v0.13 review H1 — cancelled picker releases the slot', () => {
+  it('the next queued item runs after a cancelled delivery', async () => {
+    let calls = 0;
+    const q = new BatchQueue({
+      registry: new Map([['x', op('x', { in: 'one', out: 'one' })]]),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        // first call cancels, second completes
+        overall: calls++ === 0 ? 'cancelled' : 'complete',
+      }),
+    });
+    const a = q.enqueue([{ operationId: 'x', options: {} }], [file('a.pdf')]);
+    const b = q.enqueue([{ operationId: 'x', options: {} }], [file('b.pdf')]);
+    void q.pump();
+    await settle();
+    await settle();
+    await settle();
+    expect(a.state).toBe('paused');
+    expect(b.state).toBe('succeeded');
+  });
+});

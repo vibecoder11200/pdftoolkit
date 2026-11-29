@@ -128,6 +128,14 @@ describe('saveSessionMulti (phase-3 session writer)', () => {
     expect(report.entries.every((e) => e.status === 'failed' && e.error === 'disk full')).toBe(true);
     expect(internals.invoke.mock.calls.at(-1)?.[0]).toBe('save_session_end');
   });
+
+  it('begin Io failure surfaces the Rust message (review L3)', async () => {
+    internals.invoke.mockImplementation((cmd: string) =>
+      cmd === 'save_session_begin' ? Promise.reject({ Io: 'access denied' }) : Promise.resolve(null),
+    );
+    await expect(saveSessionMulti([{ bytes, filename: 'a.pdf' }])).rejects.toThrow('access denied');
+    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_write')).toBe(false);
+  });
 });
 
 describe('deliverBytes desktop routing', () => {
