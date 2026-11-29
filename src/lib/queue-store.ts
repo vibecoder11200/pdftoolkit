@@ -221,25 +221,37 @@ export function buildQueueRegistry(): Map<string, QueueOperation> {
 /** Phase-3 delivery contract: typed report → per-entry ledger statuses. */
 async function deliverViaContract(
   arts: { artifactId: string; filename: string; bytes: Uint8Array; mime: string }[],
-): Promise<{ artifactId: string; status: string }[]> {
+): Promise<{ entries: { artifactId: string; status: string }[]; overall: string }> {
   const report = await deliverBytesMulti(
     arts.map((a) => ({ bytes: a.bytes, filename: a.filename, artifactId: a.artifactId })),
   );
-  return report.entries.map((e) => ({ artifactId: e.artifactId, status: e.status }));
+  return {
+    entries: report.entries.map((e) => ({ artifactId: e.artifactId, status: e.status })),
+    overall: report.overall,
+  };
 }
 
 const RESUMABLE: QueueItemState[] = ['queued', 'running', 'awaiting-input', 'paused', 'failed'];
 
-class QueueStore {
+export class QueueStore {
   readonly queue: BatchQueue;
+  /** Retained so enqueue can fan out on cardinality (rebuilding the map in
+   * enqueue created a second registry — v0.13 RT finding). */
+  private readonly registry: Map<string, QueueOperation>;
   private listeners = new Set<() => void>();
   private version = 0;
   private jobOpen = false;
 
-  constructor() {
+  constructor(
+    registry: Map<string, QueueOperation> = buildQueueRegistry(),
+    deliver = deliverViaContract,
+  ) {
+    this.registry = registry;
     this.queue = new BatchQueue({
-      registry: buildQueueRegistry(),
-      deliver: deliverViaContract,
+      registry,
+      deliver,
+      // Never re-entrant: bump touches listeners + syncJob only.
+      onChange: () => this.bump(),
     });
   }
 
@@ -274,11 +286,25 @@ class QueueStore {
     operationId: 'merge' | 'compress' | 'diagnose' | 'repair' | 'page-numbers' | 'organize',
     inputs: File[],
     options: Record<string, unknown> = {},
-  ): QueueItem {
+  ): QueueItem[] {
+    const op = this.registry.get(operationId);
+    if (op?.cardinality.in === 'one' && inputs.length > 1) {
+      // One-file op + N files: N independent items (previously the whole
+      // batch threw QueueValidationError and vanished — audit P2-3).
+      const items = inputs.map((f) => this.queue.enqueue([{ operationId, options }], [f]));
+      void this.queue.pump();
+      this.bump();
+      return items;
+    }
     const item = this.queue.enqueue([{ operationId, options }], inputs);
     void this.queue.pump();
     this.bump();
-    return item;
+    return [item];
+  }
+
+  /** Cardinality of an operation (drives the panel's multiple-file input). */
+  cardinalityIn(id: string): 'one' | 'many' {
+    return this.registry.get(id)?.cardinality.in ?? 'one';
   }
 
   pause(id: string): void {

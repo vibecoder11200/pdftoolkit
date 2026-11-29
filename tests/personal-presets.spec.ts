@@ -114,10 +114,12 @@ describe('hostile import', () => {
     const v1 = JSON.stringify([
       { schemaVersion: 1, id: 'custom:old', name: 'Old', createdAt: 1, steps: [{ tool: 'watermark', options: { text: 'X' } }] },
     ]);
-    const [migrated] = importPresets(v1);
-    expect(migrated!.schemaVersion).toBe(2);
-    expect(migrated!.steps[0]!.stepId).toBe('s1');
-    expect(migrated!.steps[0]!.operationId).toBe('watermark');
+    const report = importPresets(v1);
+    expect(report).toEqual({ imported: 1, skipped: [] });
+    const migrated = listPresets()[0]!;
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.steps[0]!.stepId).toBe('s1');
+    expect(migrated.steps[0]!.operationId).toBe('watermark');
     expect(listPresets()).toHaveLength(1);
   });
 });

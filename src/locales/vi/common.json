@@ -6,6 +6,15 @@
     "theme_dark": "Tối",
     "theme_system": "Theo hệ thống"
   },
+  "file_locked": "File đang khóa mật khẩu — nhập mật khẩu để mở khóa.",
+  "file_locked_hint": "Không nhớ mật khẩu? Dùng công cụ Giải mã để mở khóa.",
+  "file_locked_cta": "Mở khóa bằng công cụ Giải mã",
+  "file_decrypted_notice": "File gốc có giới hạn quyền — bản xử lý/xuất ra không còn mã hóa.",
+  "unlock_password_label": "Mật khẩu mở file",
+  "unlock_password_placeholder": "Nhập mật khẩu",
+  "unlock_submit": "Mở khóa",
+  "unlock_wrong_password": "Mật khẩu không đúng. Hãy thử lại.",
+  "file_unreadable": "Không đọc được file này. Hãy thử file khác.",
   "a11y": {
     "logo": "PDF Toolkit — về trang chủ",
     "menu": "Menu",
@@ -51,6 +60,10 @@
     "free_desc": "Đủ 24 công cụ, không tài khoản, không tính năng bị khóa."
   },
   "merge": {
+    "probing": "Đang đọc số trang…",
+    "err_file_unreadable": "Không đọc được file này",
+    "err_intake": "Còn file không đọc được — hãy bỏ khỏi danh sách để gộp phần còn lại.",
+    "remove_bad": "Bỏ các file lỗi",
     "title": "Gộp PDF",
     "change_files": "Chọn file khác",
     "error": "Không đọc được {{name}}. Các file còn lại vẫn dùng được.",
@@ -1038,6 +1051,7 @@
     "clear_marks": "Xóa {{count}} vùng trên trang này",
     "progress_idle": "Sẵn sàng.",
     "progress_render": "Đang dựng ảnh trang {{done}}/{{total}}…",
+    "progress_detect": "Đang dò nội dung vector và ảnh nhúng…",
     "progress_finalize": "Đang gỡ nội dung và dọn kênh tài liệu…",
     "progress_verify": "Đang kiểm tra không còn sót nội dung…",
     "progress_deliver": "Đang chuẩn bị tệp…",
@@ -1367,6 +1381,10 @@
     "shortcut_hint": "Nhập để tìm, mũi tên xuống để đi tới kết quả"
   },
   "queue": {
+    "err_delivery": "Giao file thất bại — bấm Tiếp tục để thử lại phần chưa lưu.",
+    "err_locked": "File đang khóa mật khẩu — mở khóa bằng công cụ Giải mã rồi thêm lại.",
+    "pause_hint": "Tạm dừng một mục sẽ giữ nguyên thứ tự — bấm Tiếp tục để chạy tiếp.",
+    "err_validation": "Không thể thêm: thao tác này không nhận bộ file đã chọn.",
     "title": "Hàng đợi xử lý",
     "operation": "Thao tác",
     "op_merge": "Gộp PDF",
@@ -1439,6 +1457,7 @@
     "import": "Nhập JSON",
     "export": "Xuất JSON",
     "import_ok": "Đã nhập {{count}} chuỗi.",
+    "import_skipped": "Bỏ qua {{count}} mục trùng hoặc vượt giới hạn lưu trữ.",
     "import_error": "Nhập thất bại: {{message}}",
     "save_invalid": "Chuỗi không hợp lệ: {{message}}",
     "save_error": "Lưu thất bại: {{message}}",

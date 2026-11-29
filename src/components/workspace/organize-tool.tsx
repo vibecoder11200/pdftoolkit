@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapLoadErrorText } from '../../lib/load-error';
 import { useTranslation } from 'react-i18next';
 import type { OrganizeCommand, OrganizeManifest, PageInstance } from '../../lib/organize-model';
 import {
@@ -26,6 +27,8 @@ interface SourceDoc {
   name: string;
   bytes: Uint8Array;
   pageCount: number;
+  /** Per-page ORIGINAL /Rotate, parallel to 1..pageCount (v0.13 P1-2). */
+  rotations: (0 | 90 | 180 | 270)[];
 }
 
 let sourceCounter = 0;
@@ -70,9 +73,10 @@ export function OrganizeTool() {
             name: f.name,
             bytes,
             pageCount: info.info.numPages,
+            rotations: info.info.pageInfos.map((p) => p.rotation as 0 | 90 | 180 | 270),
           });
         } catch (e) {
-          setLoadError(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
+          setLoadError(`${f.name}: ${mapLoadErrorText(e, t, 'file_unreadable')}`);
         }
       }
       if (added.length === 0) return;
@@ -85,6 +89,7 @@ export function OrganizeTool() {
             afterInstanceId: h.current.instances.at(-1)?.instanceId ?? null,
             sourceId: src.sourceId,
             sourcePages: Array.from({ length: src.pageCount }, (_, i) => i + 1),
+            rotations: src.rotations,
           }),
         );
       }
@@ -226,7 +231,7 @@ export function OrganizeTool() {
       } catch (e) {
         const d = engineErrorDetail(
           e,
-          t('organize.err_export'),
+          mapLoadErrorText(e, t, 'organize.err_export'),
           { title: t('organize.err_crash_title'), detail: t('organize.err_crash') },
           () => void exportPdf(only),
         );

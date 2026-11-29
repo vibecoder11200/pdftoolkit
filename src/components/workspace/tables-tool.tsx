@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapLoadErrorText } from '../../lib/load-error';
 import { useTranslation } from 'react-i18next';
 
 import { engine } from '../../engine/client';
@@ -182,7 +183,7 @@ export function TablesTool() {
         }
         setSrc({ bytes, name: file.name, numPages });
       } catch (e) {
-        const d = engineErrorDetail(e, t('tables.err_load'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => setLoadError(null));
+        const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'tables.err_load'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => setLoadError(null));
         setLoadError(typeof d === 'string' ? d : (d.detail ?? t('tables.err_load')));
       } finally {
         endJob('tables-intake');
@@ -227,7 +228,7 @@ export function TablesTool() {
         setRunError(t('tables.none_found'));
       }
     } catch (e) {
-      const d = engineErrorDetail(e, t('tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void extractRef.current());
+      const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void extractRef.current());
       setRunError(typeof d === 'string' ? d : (d.detail ?? t('tables.err_run')));
     } finally {
       endJob('tables-extract');
@@ -312,7 +313,7 @@ export function TablesTool() {
         setRunError(t('tables.none_found'));
       }
     } catch (e) {
-      const d = engineErrorDetail(e, t('tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void runScan());
+      const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void runScan());
       setRunError(typeof d === 'string' ? d : (d.detail ?? t('tables.err_run')));
     } finally {
       setScanning(false);
@@ -364,7 +365,7 @@ export function TablesTool() {
       }
       void report;
     } catch (e) {
-      const d = engineErrorDetail(e, t('tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void exportCsv());
+      const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void exportCsv());
       setRunError(typeof d === 'string' ? d : (d.detail ?? t('tables.err_run')));
     } finally {
       endJob('tables-export-csv');
@@ -401,7 +402,7 @@ export function TablesTool() {
       void parsedCells;
       void report;
     } catch (e) {
-      const d = engineErrorDetail(e, t('tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void exportXlsx());
+      const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'tables.err_run'), { title: t('tables.err_crash_title'), detail: t('tables.err_crash') }, () => void exportXlsx());
       setRunError(typeof d === 'string' ? d : (d.detail ?? t('tables.err_run')));
     } finally {
       endJob('tables-export-xlsx');

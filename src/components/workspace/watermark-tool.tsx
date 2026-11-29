@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { pickDirectory } from '../../lib/dir-picker';
-import { takePendingFiles, appendPendingFiles } from '../../lib/handoff';
+import { takePendingFiles } from '../../lib/handoff';
 import { useThumbnails } from '../../hooks/use-thumbnails';
 import { engine } from '../../engine/client';
 import { deliverBytes, type DeliverEntry } from '../../lib/download';
 import { useDelivery } from '../../lib/use-delivery';
 import { DeliveryReportBar } from './delivery-report-bar';
 import { isDesktopSaveAvailable } from '../../lib/desktop-save';
-import { checkImageIntake } from '../../lib/image-intake';
+import { checkImageIntake, normalizeImageOrientation } from '../../lib/image-intake';
 import { isEncryptedError } from '../../lib/suggest';
+import { mapLoadError } from '../../lib/load-error';
+import { useUnlockedSource } from '../../lib/use-unlocked-source';
+import { UnlockCard } from './unlock-card';
 import { engineErrorDetail } from '../../lib/engine-error';
 import { formatBytes } from '../../lib/format';
 import type { GridPos9, StampWatermarkOptions } from '../../engine/pdf-lib';
@@ -73,7 +75,6 @@ export function WatermarkTool() {
   // multi-ns fallthrough does NOT resolve reliably with the lazy backend
   // (shipped broken as raw keys in v0.8.1; tests/i18n-resolve.spec.ts gates it).
   const { t, i18n } = useTranslation(['common', 'tools']);
-  const navigate = useNavigate();
   const { files, error: fileError, add, clear } = useDropFiles();
   const { lastOutput, keep } = useLastOutput();
   // Home-sheet handoff (one-shot take; StrictMode's double effect adds nothing).
@@ -83,10 +84,11 @@ export function WatermarkTool() {
   }, [add]);
 
   const source = files[0] ?? null;
+  const { workingBytes, unlock } = useUnlockedSource(source);
   const [numPages, setNumPages] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [encrypted, setEncrypted] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | ErrorDetail | null>(null);
 
   const [tab, setTab] = useState<Tab>('text');
   // v0.8.1: Thêm (stamp) / Xoá (remove) — the remove branch carries its own
@@ -127,11 +129,11 @@ export function WatermarkTool() {
     setLoadError(null);
     setNumPages(0);
     setSelected(new Set());
-    if (!source) return;
+    if (!workingBytes) return;
     let cancelled = false;
     void (async () => {
       try {
-        const { info } = await engine.loadPdf(source.bytes);
+        const { info } = await engine.loadPdf(workingBytes);
         if (cancelled || genRef.current !== gen) return;
         setNumPages(info.numPages);
         const all = new Set<number>();
@@ -142,19 +144,19 @@ export function WatermarkTool() {
         setNumPages(0);
         setSelected(new Set());
         if (isEncryptedError(e)) setEncrypted(true);
-        else setLoadError(e instanceof Error ? e.message : String(e));
+        else setLoadError(mapLoadError(e, t, 'file_unreadable'));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [source]);
+  }, [workingBytes]);
 
   const thumbJobs =
-    source && numPages > 0
+    workingBytes && numPages > 0
       ? Array.from({ length: numPages }, (_, i) => ({
           id: `p${i + 1}`,
-          bytes: source.bytes,
+          bytes: workingBytes,
           page: i + 1,
           version: genRef.current,
         }))
@@ -217,7 +219,7 @@ export function WatermarkTool() {
     }
     try {
       setProgress({ value: 20, label: t('watermark.progress_working') });
-      const out = await engine.stampWatermark(source.bytes, opts);
+      const out = await engine.stampWatermark(workingBytes!, opts);
       if (await deliverBytes(out, outputName(source.file.name), dest)) {
         keep(out, outputName(source.file.name));
         setProgress({ value: 100, label: t('watermark.progress_done') });
@@ -225,11 +227,10 @@ export function WatermarkTool() {
         setProgress(null); // picker cancelled — not an error
       }
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
       setRunError(
         engineErrorDetail(
           e,
-          t('watermark.err_failed', { message }),
+          mapLoadError(e, t, 'watermark.err_failed'),
           { title: t('watermark.err_crashed'), detail: t('watermark.err_crashed_detail') },
           () => void run(dest),
         ),
@@ -267,11 +268,10 @@ export function WatermarkTool() {
       setRunError(e instanceof Error ? e.message : String(e));
       return;
     }
-    const message = e instanceof Error ? e.message : String(e);
     setRunError(
       engineErrorDetail(
         e,
-        t('watermark.remove_err_failed', { message }),
+        mapLoadError(e, t, 'watermark.remove_err_failed'),
         { title: t('watermark.err_crashed'), detail: t('watermark.err_crashed_detail') },
         () => void runRemove(dest),
       ),
@@ -291,7 +291,7 @@ export function WatermarkTool() {
     }
     try {
       setProgress({ value: 30, label: t('watermark.remove_progress_working') });
-      const { out, via } = await removeOnce(source.bytes, [...selected].sort((a, b) => a - b));
+      const { out, via } = await removeOnce(workingBytes!, [...selected].sort((a, b) => a - b));
       if (await deliverBytes(out, cleanOutputName(source.file.name), dest)) {
         keep(out, cleanOutputName(source.file.name));
         setProgress({
@@ -426,12 +426,6 @@ export function WatermarkTool() {
     );
   };
 
-  const parkToDecrypt = () => {
-    if (!source) return;
-    appendPendingFiles([source.file], { mode: 'decrypt' });
-    navigate('/tools/encrypt');
-  };
-
   const pickImage = async (list: FileList | null) => {
     setImageError(null);
     const f = list?.[0];
@@ -447,7 +441,10 @@ export function WatermarkTool() {
         );
         return;
       }
-      setImage({ bytes, name: f.name });
+      // Gate ran on RAW bytes above; only then decode + re-encode with EXIF
+      // orientation applied (v0.13 P3-5 — never reorder these two steps).
+      const normalized = await normalizeImageOrientation(f, verdict.format === 'png');
+      setImage({ bytes: normalized.bytes, name: f.name });
     } catch (e) {
       setImageError(e instanceof Error ? e.message : String(e));
     }
@@ -488,10 +485,7 @@ export function WatermarkTool() {
       side={
         <>
           {encrypted ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-[13.5px] text-text-primary">{t('watermark.err_encrypted')}</p>
-              <Button onClick={parkToDecrypt}>{t('watermark.decrypt_cta')}</Button>
-            </div>
+            <UnlockCard onUnlock={unlock} />
           ) : (
             <>
               <div

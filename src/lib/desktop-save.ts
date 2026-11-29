@@ -62,11 +62,17 @@ export async function saveSessionMulti(
   entries: DesktopSaveEntry[],
   _mime = 'application/pdf',
 ): Promise<DeliveryReport> {
-  const { open } = await import('@tauri-apps/plugin-dialog');
-  const dir = await open({ directory: true, multiple: false, title: undefined });
-  if (!dir || Array.isArray(dir)) return { overall: 'cancelled', entries: [] };
   const { invoke } = await import('@tauri-apps/api/core');
-  const { token } = await invoke<{ token: string }>('save_session_begin', { path: dir });
+  // v0.13: the folder dialog runs INSIDE Rust — the webview never names the
+  // write directory. Typed cancel maps to the cancelled report (never failed).
+  let begin: { token: string };
+  try {
+    begin = await invoke<{ token: string }>('save_session_begin');
+  } catch (err) {
+    if (isBeginCancelled(err)) return { overall: 'cancelled', entries: [] };
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+  const { token } = begin;
   try {
     const out: SessionWriteOutcome[] = [];
     for (const e of entries) {
@@ -108,4 +114,13 @@ async function pickSavePath(
     defaultPath: filename,
     filters: [known ?? { name: ext.toUpperCase(), extensions: [ext] }],
   });
+}
+
+/** Tauri serializes the Rust `SaveBeginError::Cancelled` unit variant as the
+ * string "Cancelled" (or `{ Cancelled: ... }` under older serde shapes). */
+function isBeginCancelled(err: unknown): boolean {
+  return (
+    err === 'Cancelled' ||
+    (typeof err === 'object' && err !== null && 'Cancelled' in err)
+  );
 }

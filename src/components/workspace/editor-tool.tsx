@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { useDropFiles } from '../../hooks/use-drop-files';
-import { takePendingFiles, appendPendingFiles } from '../../lib/handoff';
+import { takePendingFiles } from '../../lib/handoff';
 import { useThumbnails } from '../../hooks/use-thumbnails';
 import { engine } from '../../engine/client';
 import { deliverBytes } from '../../lib/download';
 import { isEncryptedError } from '../../lib/suggest';
+import { mapLoadError } from '../../lib/load-error';
+import { useUnlockedSource } from '../../lib/use-unlocked-source';
+import { UnlockCard } from './unlock-card';
 import { engineErrorDetail } from '../../lib/engine-error';
 import { formatBytes } from '../../lib/format';
 import {
@@ -97,7 +99,6 @@ export function EditorTool() {
   // Bare t() keys MUST resolve in common.json (the v0.8.1 raw-key incident);
   // declaring 'tools' here is for the ContinueChip picker titles only.
   const { t, i18n } = useTranslation(['common', 'tools']);
-  const navigate = useNavigate();
   const { files, error: fileError, add, clear } = useDropFiles();
   const { lastOutput, keep } = useLastOutput();
   useEffect(() => {
@@ -106,9 +107,10 @@ export function EditorTool() {
   }, [add]);
 
   const source = files[0] ?? null;
+  const { workingBytes, unlock } = useUnlockedSource(source);
   const [numPages, setNumPages] = useState(0);
   const [encrypted, setEncrypted] = useState(false);
-  const [censusError, setCensusError] = useState<string | null>(null);
+  const [censusError, setCensusError] = useState<string | import('../ui/error-banner').ErrorDetail | null>(null);
   const [census, setCensus] = useState<RedactCensusReport | null>(null);
   const [tab, setTab] = useState<Tab>('redact');
   const [currentPage, setCurrentPage] = useState(1);
@@ -176,13 +178,13 @@ export function EditorTool() {
     // A mid-search file swap must not leave the flag set (the stale
     // generation's finally skips it) — search would stay disabled forever.
     setSearchBusy(false);
-    if (!source) return;
+    if (!workingBytes) return;
     const probe = (async () => {
       try {
-        const { info } = await engine.loadPdf(source.bytes);
+        const { info } = await engine.loadPdf(workingBytes);
         if (genRef.current !== gen) return;
         setNumPages(info.numPages);
-        const report = await engine.redactCensus(source.bytes);
+        const report = await engine.redactCensus(workingBytes);
         if (genRef.current !== gen) return;
         // Census-flagged pages default to BURN (safety-first tier rule) —
         // the user can keep a page explicitly.
@@ -191,7 +193,7 @@ export function EditorTool() {
       } catch (e) {
         if (genRef.current !== gen) return;
         if (isEncryptedError(e)) setEncrypted(true);
-        else setCensusError(t('editor.err_unreadable'));
+        else setCensusError(mapLoadError(e, t, 'file_unreadable'));
       } finally {
         // Only the owning generation may clear the slot — a stale probe must
         // not clobber a newer file's in-flight probe.
@@ -203,13 +205,13 @@ export function EditorTool() {
     })();
     probeRef.current = probe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source]);
+  }, [workingBytes]);
 
   const thumbJobs =
-    source && numPages > 0
+    workingBytes && numPages > 0
       ? Array.from({ length: numPages }, (_, i) => ({
           id: `p${i + 1}`,
-          bytes: source.bytes,
+          bytes: workingBytes,
           page: i + 1,
           version: genRef.current,
         }))
@@ -217,17 +219,17 @@ export function EditorTool() {
   const { urlFor, observe } = useThumbnails(thumbJobs);
 
   const annotate = useAnnotateState(
-    source?.bytes ?? EMPTY_BYTES,
+    workingBytes ?? EMPTY_BYTES,
     source?.file.name ?? '',
     currentPage,
   );
   const editText = useEditTextState(
-    source?.bytes ?? EMPTY_BYTES,
+    workingBytes ?? EMPTY_BYTES,
     source?.file.name ?? '',
     currentPage,
   );
   const crop = useCropState(
-    source?.bytes ?? EMPTY_BYTES,
+    workingBytes ?? EMPTY_BYTES,
     source?.file.name ?? '',
     currentPage,
     numPages,
@@ -243,7 +245,7 @@ export function EditorTool() {
     void (async () => {
       try {
         const { getPageVisualSize } = await import('../../engine/pdfjs');
-        const size = await getPageVisualSize(source.bytes, currentPage);
+        const size = await getPageVisualSize(workingBytes!, currentPage);
         if (!cancelled) setPageVisual(size);
       } catch {
         /* preview scale falls back to 0 (text shown unscaled) */
@@ -252,7 +254,7 @@ export function EditorTool() {
     return () => {
       cancelled = true;
     };
-  }, [source, currentPage, numPages]);
+  }, [workingBytes, currentPage, numPages]);
 
   const pageMarks = marks.filter((m) => m.page === currentPage);
   const pendingOnPage = pendingMarks.filter((pr) => pr.mark.page === currentPage).map((pr) => pr.mark);
@@ -274,7 +276,7 @@ export function EditorTool() {
   // apply path and the search walker stay untouched.
   const runSearch = async () => {
     const keyword = searchText.trim();
-    if (!source || keyword.length === 0 || searchBusy) return;
+    if (!workingBytes || keyword.length === 0 || searchBusy) return;
     const genAtStart = genRef.current;
     setSearchBusy(true);
     setSearchMsg(null);
@@ -292,8 +294,8 @@ export function EditorTool() {
         let entry = itemsCacheRef.current.get(p);
         if (!entry) {
           const [items, size] = await Promise.all([
-            getVisualTextItems(source.bytes, p),
-            getPageVisualSize(source.bytes, p),
+            getVisualTextItems(workingBytes, p),
+            getPageVisualSize(workingBytes, p),
           ]);
           if (genRef.current !== genAtStart) return; // file swapped mid-search
           entry = { items, width: size.width, height: size.height };
@@ -326,7 +328,7 @@ export function EditorTool() {
       setRunError(
         engineErrorDetail(
           e,
-          t('redact.search_err', { message: e instanceof Error ? e.message : String(e) }),
+          t('redact.search_err', { message: isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e) }),
           { title: t('redact.err_crashed'), detail: t('redact.err_crashed_detail') },
           () => void runSearch(),
         ),
@@ -419,17 +421,19 @@ export function EditorTool() {
   };
 
   const phaseLabel = (phase: RedactPhase, done: number, total: number) =>
-    phase === 'render'
-      ? t('redact.progress_render', { done: done + 1, total })
-      : phase === 'finalize'
-        ? t('redact.progress_finalize')
-        : t('redact.progress_verify');
+    phase === 'detect'
+      ? t('redact.progress_detect')
+      : phase === 'render'
+        ? t('redact.progress_render', { done: done + 1, total })
+        : phase === 'finalize'
+          ? t('redact.progress_finalize')
+          : t('redact.progress_verify');
 
   const runRedact = async (dest: 'download' | 'pick' = 'download', confirmed = false) => {
     setRunError(null);
     setReport(null);
     setRasterConfirm(false);
-    if (!source || !census) {
+    if (!workingBytes || !census) {
       setRunError(t('editor.err_unreadable'));
       return;
     }
@@ -472,7 +476,7 @@ export function EditorTool() {
       return;
     }
     try {
-      const outcome = await runRedactionPipeline(source.bytes, census, input, {
+      const outcome = await runRedactionPipeline(workingBytes, census, input, {
         onPhase: (phase, done, total) =>
           setProgress({ value: phase === 'verify' ? 90 : 20 + Math.round((60 * done) / Math.max(1, total)), label: phaseLabel(phase, done, total) }),
       });
@@ -493,7 +497,7 @@ export function EditorTool() {
     } catch (e) {
       setProgress(null);
       const name = e instanceof Error ? e.name : '';
-      const message = e instanceof Error ? e.message : String(e);
+      const message = isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e);
       if (name === 'RedactRefusedError') {
         if (/signature/i.test(message)) setRunError(t('redact.err_signed'));
         else if (/partially cover/i.test(message)) setRunError(t('redact.err_partial', { pages: message }));
@@ -518,12 +522,6 @@ export function EditorTool() {
         ),
       );
     }
-  };
-
-  const parkToDecrypt = () => {
-    if (!source) return;
-    appendPendingFiles([source.file], { mode: 'decrypt' });
-    navigate('/tools/encrypt');
   };
 
   const reset = () => {
@@ -752,10 +750,7 @@ export function EditorTool() {
       error={fileError ?? runError ?? censusError}
       side={
         encrypted ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-[13.5px] text-text-primary">{t('editor.err_encrypted')}</p>
-            <Button onClick={parkToDecrypt}>{t('editor.decrypt_cta')}</Button>
-          </div>
+          <UnlockCard onUnlock={unlock} />
         ) : (
           <div className="flex flex-col gap-4">
             <div className="hidden md:flex md:flex-col md:gap-4">
@@ -855,7 +850,7 @@ export function EditorTool() {
                 <div className="mt-2">
                   {tab === 'redact' ? (
                     <EditorCanvas
-                      bytes={source.bytes}
+                      bytes={workingBytes!}
                       page={currentPage}
                       version={genRef.current}
                       marks={pageMarks}
@@ -868,7 +863,7 @@ export function EditorTool() {
                   ) : tab === 'annotate' ? (
                     <AnnotateCanvasArea
                       state={annotate}
-                      bytes={source.bytes}
+                      bytes={workingBytes!}
                       page={currentPage}
                       version={genRef.current}
                       visualWidth={pageVisual?.width ?? 0}
@@ -877,14 +872,14 @@ export function EditorTool() {
                   ) : tab === 'edit' ? (
                     <EditTextArea
                       state={editText}
-                      bytes={source.bytes}
+                      bytes={workingBytes!}
                       page={currentPage}
                       version={genRef.current}
                     />
                   ) : (
                     <CropArea
                       state={crop}
-                      bytes={source.bytes}
+                      bytes={workingBytes!}
                       page={currentPage}
                       version={genRef.current}
                     />

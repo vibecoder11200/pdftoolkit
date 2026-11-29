@@ -76,6 +76,8 @@ export type OrganizeCommand =
       afterInstanceId: string | null;
       sourceId: string;
       sourcePages: number[];
+      /** Parallel to sourcePages: the page's ORIGINAL /Rotate (v0.13 P1-2). */
+      rotations: Rotation[];
     }
   | { type: 'setBookmark'; bookmarks: unknown };
 
@@ -144,7 +146,9 @@ export function applyCommand(m: OrganizeManifest, cmd: OrganizeCommand): ApplyRe
     }
     case 'insertSource': {
       const idx = anchorIndex(m, cmd.afterInstanceId);
-      const created = cmd.sourcePages.map((pg) => sourceInstance(cmd.sourceId, pg));
+      const created = cmd.sourcePages.map((pg, i) =>
+        sourceInstance(cmd.sourceId, pg, cmd.rotations[i] ?? 0),
+      );
       const out = [...m.instances.slice(0, idx), ...created, ...m.instances.slice(idx)];
       return { manifest: { instances: out }, createdIds: created.map((c) => c.instanceId) };
     }

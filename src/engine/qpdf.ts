@@ -192,6 +192,33 @@ export async function decryptPdf(input: Uint8Array, password: string): Promise<U
   return out;
 }
 
+/**
+ * Owner-permission-only input (EMPTY user password): qpdf opens it with
+ * `--password=`. Returns null — never throws — when the file needs a real
+ * user password (or qpdf refuses it), so the caller can throw its typed
+ * `PdfLockedError`. Serialized through the same module-wide lock as every
+ * other qpdf op.
+ */
+export async function decryptWithEmptyPassword(input: Uint8Array): Promise<Uint8Array | null> {
+  const mod = await qpdf();
+  const inP = tmp('in.pdf');
+  const outP = tmp('out.pdf');
+  try {
+    mod.FS.writeFile(inP, input);
+    const code = await withQpdfLock(() =>
+      Promise.resolve(mod.callMain(['--password=', '--decrypt', '--', inP, outP])),
+    );
+    if (code !== 0 && code !== undefined) return null;
+    const out = mod.FS.readFile(outP).slice();
+    return out.byteLength > 0 ? out : null;
+  } catch {
+    return null;
+  } finally {
+    try { mod.FS.unlink(inP); } catch { /* noop */ }
+    try { mod.FS.unlink(outP); } catch { /* noop */ }
+  }
+}
+
 /*
  * Redact finalize tail (v0.9.0 phase 2). Both are INTERNAL helpers of
  * redactFinalize (pdf-lib.ts) — deliberately NOT wired through client.ts, so

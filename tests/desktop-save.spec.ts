@@ -23,8 +23,7 @@ import {
 } from '../src/lib/download';
 
 const sessionFs = () => (cmd: string) => {
-  if (cmd === 'plugin:dialog|open') return Promise.resolve('C:\\Users\\u\\Documents');
-  if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok' });
+  if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok', path: 'C:\\Users\\u\\Documents' });
   if (cmd === 'save_session_write') return Promise.resolve({ ok: true });
   if (cmd === 'save_session_end') return Promise.resolve(null);
   throw new Error(`unexpected command: ${cmd}`);
@@ -105,17 +104,18 @@ describe('saveSessionMulti (phase-3 session writer)', () => {
 
   it('cancelled pick → cancelled report, no session commands', async () => {
     internals.invoke.mockImplementation((cmd: string) =>
-      cmd === 'plugin:dialog|open' ? Promise.resolve(null) : Promise.resolve(null),
+      cmd === 'save_session_begin' ? Promise.reject('Cancelled') : Promise.resolve(null),
     );
     const report = await saveSessionMulti([{ bytes, filename: 'a.pdf' }]);
     expect(report.overall).toBe('cancelled');
-    expect(internals.invoke.mock.calls.some((c) => c[0].startsWith('save_session_'))).toBe(false);
+    // The dialog attempt IS the begin command; no write/end may follow.
+    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_write')).toBe(false);
+    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_end')).toBe(false);
   });
 
   it('end runs in finally even when a write rejects', async () => {
     internals.invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'plugin:dialog|open') return Promise.resolve('C:\\d');
-      if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok' });
+      if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok', path: 'C:\\d' });
       if (cmd === 'save_session_write') return Promise.reject(new Error('disk full'));
       if (cmd === 'save_session_end') return Promise.resolve(null);
       throw new Error(`unexpected command: ${cmd}`);
@@ -146,9 +146,11 @@ describe('deliverBytes desktop routing', () => {
       { bytes, filename: 'a-part2.pdf' },
     ]);
     expect(report.overall).toBe('complete');
-    expect(
-      internals.invoke.mock.calls.filter((c) => c[0] === 'plugin:dialog|open'),
-    ).toHaveLength(1);
+    // v0.13: the folder dialog runs inside Rust — the JS surface invokes the
+    // no-arg begin command exactly once and never names a path.
+    const begins = internals.invoke.mock.calls.filter((c) => c[0] === 'save_session_begin');
+    expect(begins).toHaveLength(1);
+    expect(begins[0]?.[1] ?? {}).not.toHaveProperty('path');
     expect(internals.invoke.mock.calls.some((c) => c[0] === 'plugin:dialog|save')).toBe(false);
   });
 });

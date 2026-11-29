@@ -46,3 +46,21 @@ export function subscribeActiveJobs(listener: () => void): () => void {
 export function getActiveJobsVersion(): number {
   return version;
 }
+
+let beforeUnloadInstalled = false;
+
+/**
+ * Warn on reload/close while any job is active (v0.13 backlog P2). Install
+ * ONCE from main.tsx — never from a React effect: StrictMode's mount →
+ * unmount → mount would either double-install or (with a cleanup) leave the
+ * latch set and no listener attached. No remove path exists by design.
+ */
+export function installJobGuard(): void {
+  if (beforeUnloadInstalled || typeof window === 'undefined') return;
+  beforeUnloadInstalled = true;
+  window.addEventListener('beforeunload', (e) => {
+    if (!hasActiveJob()) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+}

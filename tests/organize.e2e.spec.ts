@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { PDFDocument } from 'pdf-lib';
 
 /*
  * Organize e2e (web, phase 4): intake -> tiles -> reorder/rotate/duplicate/
@@ -51,4 +53,17 @@ test('organize: reorder, rotate, duplicate, blank, bookmark, export', async ({ p
     page.getByTestId('organize-export').click(),
   ]);
   expect(download.suggestedFilename()).toMatch(/da-to-chuc\.pdf$/);
+});
+
+test('v0.13 P1-2: untouched export preserves [0,90,180,270] /Rotate', async ({ page }) => {
+  await page.goto('./tools/organize');
+  await page.setInputFiles('input[type="file"]', ['tests/fixtures/fixture-rotated.pdf']);
+  await expect(page.getByTestId('organize-grid')).toBeVisible({ timeout: 30_000 });
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60_000 }),
+    page.getByTestId('organize-export').click(),
+  ]);
+  const bytes = new Uint8Array(readFileSync((await download.path())!));
+  const out = await PDFDocument.load(bytes);
+  expect(out.getPages().map((p) => p.getRotation().angle)).toEqual([0, 90, 180, 270]);
 });

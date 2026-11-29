@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, PDFName, PDFHexString, PDFDict, PDFArray } from 'pdf-lib';
 import {
@@ -286,5 +287,20 @@ describe('organizeExport — named dests, bookmarks, refusals', () => {
     expect(count).toBe(2);
     const firstText = await pdfjs.getFirstPageText(buf);
     expect(firstText).toContain('PAGE THREE'); // output p1 = source p3
+  });
+
+  it('v0.13 P1-2: preserves each source page /Rotate carried by the plan', async () => {
+    const rotated = new Uint8Array(readFileSync('tests/fixtures/fixture-rotated.pdf'));
+    const { bytes } = await organizeExport(
+      [rotated],
+      [
+        { kind: 'source', source: 0, page: 1, rotation: 0 },
+        { kind: 'source', source: 0, page: 2, rotation: 90 },
+        { kind: 'source', source: 0, page: 3, rotation: 180 },
+        { kind: 'source', source: 0, page: 4, rotation: 270 },
+      ],
+    );
+    const out = await PDFDocument.load(bytes);
+    expect(out.getPages().map((p) => p.getRotation().angle)).toEqual([0, 90, 180, 270]);
   });
 });

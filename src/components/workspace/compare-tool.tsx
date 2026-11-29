@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapLoadError } from '../../lib/load-error';
 import { useTranslation } from 'react-i18next';
 import { takePendingFiles } from '../../lib/handoff';
 import { getPageCount, getVisualTextItems, getPageVisualSize, renderPageToCanvas } from '../../engine/pdfjs';
@@ -195,7 +196,7 @@ export function CompareTool() {
       } catch (e) {
         if (genRef.current !== gen) return;
         setProbeError(
-          engineErrorDetail(e, t('compare.err_load'), crashCopy(t), () => {
+          engineErrorDetail(e, mapLoadError(e, t, 'compare.err_load'), crashCopy(t), () => {
             if (slotA) void makeSlot(slotA.file).then(setSlotA);
             if (slotB) void makeSlot(slotB.file).then(setSlotB);
           }),
@@ -252,7 +253,7 @@ export function CompareTool() {
         setProbeError(e.message);
         return;
       }
-      setError(engineErrorDetail(e, t('compare.err_generic'), crashCopy(t), () => void run()));
+      setError(engineErrorDetail(e, mapLoadError(e, t, 'compare.err_generic'), crashCopy(t), () => void run()));
     } finally {
       runningRef.current = false;
       setBusy(false);
@@ -403,7 +404,7 @@ export function CompareTool() {
     } catch (e) {
       if (genRef.current !== genAtStart) return;
       if (e instanceof CompareCancelled) return;
-      setError(engineErrorDetail(e, t('compare.err_generic'), crashCopy(t), () => void runAiScanLeg()));
+      setError(engineErrorDetail(e, mapLoadError(e, t, 'compare.err_generic'), crashCopy(t), () => void runAiScanLeg()));
     } finally {
       endJob(jobId);
       setAiBusy(false);
@@ -444,7 +445,7 @@ export function CompareTool() {
       }
       setExportNote(scanCount > 0 ? t('compare.scan_excluded', { n: scanCount }) : null);
     } catch (e) {
-      setError(engineErrorDetail(e, t('compare.err_export'), crashCopy(t), () => void runExport()));
+      setError(engineErrorDetail(e, mapLoadError(e, t, 'compare.err_export'), crashCopy(t), () => void runExport()));
     } finally {
       setExporting(false);
     }

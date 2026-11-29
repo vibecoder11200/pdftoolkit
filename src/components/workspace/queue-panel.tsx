@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useQueueItems, queueStore } from "../../lib/queue-store";
+import { QueueValidationError } from "../../lib/batch-queue";
 import {
   PAGE_NUMBERS_DEFAULT_PRESET,
   type PageNumbersPreset,
@@ -52,6 +53,7 @@ export function QueuePanel() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
   // The runner is React-free; poll while anything is non-terminal.
   // 'failed' is resumable but runner-quiet - the poll would spin forever on
   // a lingering failure; resume()/cancel() bump the store instead.
@@ -81,9 +83,18 @@ export function QueuePanel() {
     const picked = fileRef.current?.files;
     if (!picked || picked.length === 0) return;
     const options = operationId === "page-numbers" ? { preset: pnPreset } : {};
-    queueStore.enqueue(operationId, Array.from(picked), options);
+    setAddError(null);
+    try {
+      queueStore.enqueue(operationId, Array.from(picked), options);
+    } catch (e) {
+      // A rejected plan must never vanish silently (audit P2-3).
+      setAddError(
+        e instanceof QueueValidationError ? t("queue.err_validation") : t("queue.err_delivery"),
+      );
+    }
     if (fileRef.current) fileRef.current.value = "";
   };
+  const manyAllowed = queueStore.cardinalityIn(operationId) === "many";
   const stateLabel = (s: string) => t(STATE_KEYS[s] ?? "queue.state_queued");
 
   return (
@@ -126,13 +137,21 @@ export function QueuePanel() {
         ) : null}
         <input
           ref={fileRef}
-          type="file" multiple accept="application/pdf"
+          type="file" multiple={manyAllowed} accept="application/pdf"
           data-testid="queue-input"
           aria-label={t("queue.pick")}
           className="text-[13px] text-text-muted"
         />
         <Button data-testid="queue-add" onClick={add}>{t("queue.add")}</Button>
       </div>
+      {addError ? (
+        <p role="alert" className="mt-2 text-[13px] text-danger">
+          {addError}
+        </p>
+      ) : null}
+      {items.some((i) => i.state === "paused") ? (
+        <p className="mt-2 text-[12.5px] text-text-muted">{t("queue.pause_hint")}</p>
+      ) : null}
       <ul className="mt-3 flex flex-col gap-2.5">
         {items.map((item) => {
           const first = item.inputs[0];
@@ -146,7 +165,8 @@ export function QueuePanel() {
                 {out ? " → " + out.filename : ""}
               </span>
               <span data-testid="queue-item-state" className="rounded-full border px-2.5 py-0.5 text-[12px] font-semibold">
-                {stateLabel(item.state)}{item.error ? ": " + item.error : ""}
+                {stateLabel(item.state)}
+                {item.errorKey ? ": " + t(item.errorKey) : item.error ? ": " + item.error : ""}
               </span>
               <span className="text-[12px] text-text-muted tabular-nums">{Math.round(item.progress * 100)}%</span>
               <span className="flex-1" />

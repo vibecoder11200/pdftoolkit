@@ -124,8 +124,11 @@ export function PresetBuilder({
     setImportNote(null);
     try {
       const text = await file.text();
-      const imported = importPresets(text);
-      setImportNote(t('pbuilder.import_ok', { count: imported.length }));
+      const report = importPresets(text);
+      const skipped = report.skipped.length
+        ? ` · ${t('pbuilder.import_skipped', { count: report.skipped.length })}`
+        : '';
+      setImportNote(t('pbuilder.import_ok', { count: report.imported }) + skipped);
       onSaved();
     } catch (e) {
       setImportNote(

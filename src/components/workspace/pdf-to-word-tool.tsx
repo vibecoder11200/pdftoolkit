@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -145,7 +146,7 @@ export function PdfToWordTool() {
             setErrorKey('p2w.error_cap');
             setErrorDetail(err.message);
           } else {
-            setErrorKey('p2w.error_load');
+            setErrorKey(isEncryptedError(err) ? 'file_locked' : 'p2w.error_load');
           }
         }
       }
@@ -240,8 +241,8 @@ export function PdfToWordTool() {
     let count = 0;
     try {
       count = await (probeRef.current ?? pdfEngine.loadPdf(src.bytes).then(({ info }) => info.numPages));
-    } catch {
-      setErrorKey('p2w.error_load');
+    } catch (e) {
+      setErrorKey(isEncryptedError(e) ? 'file_locked' : 'p2w.error_load');
       return;
     }
     beginJob('pdf-to-word');

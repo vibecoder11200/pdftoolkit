@@ -171,6 +171,8 @@ export const engine = {
     call((r) => r.encryptPdf(owned(bytes) as Uint8Array, user, owner, bits)),
   decryptPdf: (bytes: Uint8Array, password: string) =>
     call((r) => r.decryptPdf(owned(bytes) as Uint8Array, password)),
+  decryptEmptyPassword: (bytes: Uint8Array) =>
+    call((r) => r.decryptEmptyPassword(owned(bytes) as Uint8Array)),
   qpdfCheck: (bytes: Uint8Array) => call((r) => r.qpdfCheck(owned(bytes) as Uint8Array)),
   zipStore: (entries: { name: string; bytes: Uint8Array }[]) =>
     call((r) =>
@@ -267,4 +269,9 @@ export const engine = {
         },
       ),
     ),
+  redactVectorProbe: (
+    bytes: Uint8Array,
+    surgical: import('../engine/pdf-lib').RedactSurgicalPage[],
+  ): Promise<import('../engine/pdf-lib').RedactVectorProbeResult> =>
+    call((r) => r.redactVectorProbe(owned(bytes) as Uint8Array, surgical)),
 };

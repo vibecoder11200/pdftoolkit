@@ -63,6 +63,9 @@ export interface WorkerApi {
   linearizePdf(bytes: Uint8Array): Promise<Uint8Array>;
   encryptPdf(bytes: Uint8Array, user: string, owner: string, bits?: 128 | 256): Promise<Uint8Array>;
   decryptPdf(bytes: Uint8Array, password: string): Promise<Uint8Array>;
+  /** v0.13: owner-only normalize (empty user password) — null when a real
+   * user password is required. */
+  decryptEmptyPassword(bytes: Uint8Array): Promise<Uint8Array | null>;
   qpdfCheck(bytes: Uint8Array): Promise<void>;
   zipStore(entries: { name: string; bytes: Uint8Array }[]): Promise<Uint8Array>;
   /** Watermark stamping (v0.8.0): rotation/CropBox-aware text or image stamp. */
@@ -93,6 +96,11 @@ export interface WorkerApi {
     bytes: Uint8Array,
     spec: import('../engine/pdf-lib').RedactFinalizeSpec,
   ): Promise<import('../engine/pdf-lib').RedactFinalizeResult>;
+  /** v0.13 P1-4: pre-finalize vector/inline-image detector. */
+  redactVectorProbe(
+    bytes: Uint8Array,
+    surgical: import('../engine/pdf-lib').RedactSurgicalPage[],
+  ): Promise<import('../engine/pdf-lib').RedactVectorProbeResult>;
   /** Annotate M2 (v0.9.0 phase 5): THE composed op — stamps + real
    * annotations (/Highlight /FreeText with hand-built /AP) in ONE loaded
    * document and ONE save (no-auto-retry crash rule: never double-stamp). */
@@ -181,12 +189,15 @@ const api: WorkerApi = {
   linearizePdf: (bytes) => linearizePdf(bytes),
   encryptPdf: (bytes, user, owner, bits) => encryptPdf(bytes, user, owner, bits),
   decryptPdf: (bytes, password) => decryptPdf(bytes, password),
+  decryptEmptyPassword: (bytes) =>
+    import('../engine/qpdf').then((m) => m.decryptWithEmptyPassword(bytes)),
   qpdfCheck: (bytes) => qpdfCheck(bytes),
   zipStore: async (entries) => zipStore(entries),
   stampWatermark: (bytes, opts, fontTtf) => lib.stampWatermark(bytes, opts, fontTtf),
   removeWatermark: (bytes, opts) => lib.removeWatermark(bytes, opts),
   reverseOwnWatermark: (bytes, opts) => lib.reverseOwnWatermark(bytes, opts),
   redactCensus: (bytes) => lib.redactCensus(bytes),
+  redactVectorProbe: (bytes, surgical) => lib.redactVectorProbe(bytes, surgical),
   redactFinalize: async (bytes, spec) => {
     const result = await lib.redactFinalize(bytes, spec);
     // Same transfer contract as the neighbors (multi-page document).

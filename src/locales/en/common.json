@@ -6,6 +6,15 @@
     "theme_dark": "Dark",
     "theme_system": "System"
   },
+  "file_locked": "This file is password-locked — enter the password to unlock.",
+  "file_locked_hint": "Forgot the password? Use the Decrypt tool to unlock it.",
+  "file_locked_cta": "Unlock with the Decrypt tool",
+  "file_decrypted_notice": "The original file has restricted permissions — the processed/output copy is no longer encrypted.",
+  "unlock_password_label": "File password",
+  "unlock_password_placeholder": "Enter the password",
+  "unlock_submit": "Unlock",
+  "unlock_wrong_password": "Wrong password. Try again.",
+  "file_unreadable": "Could not read this file. Try another file.",
   "a11y": {
     "logo": "PDF Toolkit — back to home",
     "menu": "Menu",
@@ -51,6 +60,10 @@
     "free_desc": "All 24 tools, no account, no locked features."
   },
   "merge": {
+    "probing": "Reading page counts…",
+    "err_file_unreadable": "Could not read this file",
+    "err_intake": "Some files cannot be read — remove them from the list to merge the rest.",
+    "remove_bad": "Remove unreadable files",
     "title": "Merge PDF",
     "change_files": "Choose different files",
     "error": "Could not read {{name}}. The remaining files still work.",
@@ -1038,6 +1051,7 @@
     "clear_marks": "Clear {{count}} marks on this page",
     "progress_idle": "Ready.",
     "progress_render": "Rendering page {{done}}/{{total}}…",
+    "progress_detect": "Scanning for vector content and inline images…",
     "progress_finalize": "Removing content and scrubbing channels…",
     "progress_verify": "Verifying nothing remains…",
     "progress_deliver": "Preparing the file…",
@@ -1367,6 +1381,10 @@
     "shortcut_hint": "Type to search, arrow-down to results"
   },
   "queue": {
+    "err_delivery": "Delivery failed — press Resume to retry the unsaved part.",
+    "err_locked": "This file is password-locked — unlock it with the Decrypt tool and add it again.",
+    "pause_hint": "Pausing one item keeps the order — press Resume to continue.",
+    "err_validation": "Cannot add: this operation does not accept the selected file set.",
     "title": "Batch queue",
     "operation": "Operation",
     "op_merge": "Merge PDFs",
@@ -1439,6 +1457,7 @@
     "import": "Import JSON",
     "export": "Export JSON",
     "import_ok": "Imported {{count}} chain(s).",
+    "import_skipped": "Skipped {{count}} duplicate or over-capacity entries.",
     "import_error": "Import failed: {{message}}",
     "save_invalid": "Invalid chain: {{message}}",
     "save_error": "Save failed: {{message}}",

@@ -13,7 +13,19 @@ import {
   degrees,
   rgb,
 } from 'pdf-lib';
-import { QpdfRewriteRefusedError, qpdfCanonicalUncompress, qpdfRewrite } from './qpdf';
+import {
+  QpdfRewriteRefusedError,
+  decryptWithEmptyPassword,
+  qpdfCanonicalUncompress,
+  qpdfRewrite,
+} from './qpdf';
+import {
+  MAX_IMPLICIT_DECRYPT_BYTES,
+  PdfLockedError,
+  isEncryptedLoadError,
+} from '../lib/pdf-locked-error';
+
+export { MAX_IMPLICIT_DECRYPT_BYTES, PdfLockedError } from '../lib/pdf-locked-error';
 
 export interface PageInfo {
   pageNumber: number;
@@ -27,6 +39,10 @@ export interface PdfInfo {
   pageInfos: PageInfo[];
   fingerprint: string;
   fileSizeBytes: number;
+  /** True when the input carried an /Encrypt dict and was transparently
+   * decrypted with its empty user password (owner-permission-only file).
+   * `fingerprint` still hashes the ORIGINAL bytes. */
+  wasDecrypted?: boolean;
 }
 
 function fingerprint(bytes: Uint8Array): string {
@@ -40,8 +56,46 @@ function fingerprint(bytes: Uint8Array): string {
   return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
 }
 
+/**
+ * THE single PDF load path (v0.13 audit P1-3). Owner-permission-only files
+ * (empty user password) are normalized once through qpdf so every engine op
+ * works on them transparently; a real user password raises the typed
+ * `PdfLockedError`. Clean files never touch qpdf (the catch is the gate).
+ *
+ * Memory posture (honest): normalize holds caller bytes + a MEMFS in-copy +
+ * a MEMFS out-copy + readFile().slice() + the parse tree ≈ 3 transient
+ * copies inside the worker. The 64MB cap bounds that; there is no heap lift
+ * in the browser. See plans/backlog-v0.14.md section C.
+ */
+async function loadDocInternal(
+  bytes: Uint8Array,
+): Promise<{ doc: PDFDocument; wasDecrypted: boolean; normalizedBytes: Uint8Array | null }> {
+  try {
+    return {
+      doc: await PDFDocument.load(bytes, { ignoreEncryption: false }),
+      wasDecrypted: false,
+      normalizedBytes: null,
+    };
+  } catch (e) {
+    if (!isEncryptedLoadError(e)) throw e;
+    if (bytes.byteLength > MAX_IMPLICIT_DECRYPT_BYTES) throw new PdfLockedError();
+    const normalized = await decryptWithEmptyPassword(bytes);
+    if (!normalized) throw new PdfLockedError();
+    return {
+      doc: await PDFDocument.load(normalized, { ignoreEncryption: false }),
+      wasDecrypted: true,
+      normalizedBytes: normalized,
+    };
+  }
+}
+
+/** Engine-internal load (worker realm, and node-side tests). */
+export async function loadDoc(bytes: Uint8Array): Promise<PDFDocument> {
+  return (await loadDocInternal(bytes)).doc;
+}
+
 export async function loadPdf(bytes: Uint8Array): Promise<{ info: PdfInfo }> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const { doc, wasDecrypted } = await loadDocInternal(bytes);
   const pageInfos: PageInfo[] = doc.getPages().map((page, i) => ({
     pageNumber: i + 1,
     width: page.getWidth(),
@@ -54,6 +108,7 @@ export async function loadPdf(bytes: Uint8Array): Promise<{ info: PdfInfo }> {
       pageInfos,
       fingerprint: fingerprint(bytes),
       fileSizeBytes: bytes.byteLength,
+      wasDecrypted,
     },
   };
 }
@@ -61,7 +116,7 @@ export async function loadPdf(bytes: Uint8Array): Promise<{ info: PdfInfo }> {
 export async function mergePdfs(parts: Uint8Array[]): Promise<Uint8Array> {
   const out = await PDFDocument.create();
   for (const part of parts) {
-    const src = await PDFDocument.load(part, { ignoreEncryption: false });
+    const src = await loadDoc(part);
     const pages = await out.copyPages(src, src.getPageIndices());
     for (const p of pages) out.addPage(p);
   }
@@ -73,7 +128,7 @@ export async function mergeSelected(parts: Uint8Array[], picks: number[][]): Pro
   for (let i = 0; i < parts.length; i += 1) {
     const sel = picks[i] ?? [];
     if (sel.length === 0) continue;
-    const src = await PDFDocument.load(parts[i], { ignoreEncryption: false });
+    const src = await loadDoc(parts[i]!);
     const pages = await out.copyPages(src, sel.map((n) => n - 1));
     for (const p of pages) out.addPage(p);
   }
@@ -81,7 +136,7 @@ export async function mergeSelected(parts: Uint8Array[], picks: number[][]): Pro
 }
 
 export async function removePages(bytes: Uint8Array, pagesToRemove: number[]): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const indices = [...new Set(pagesToRemove.map((n) => n - 1))]
     .filter((i) => i >= 0 && i < doc.getPageCount())
     .sort((a, b) => b - a);
@@ -90,7 +145,7 @@ export async function removePages(bytes: Uint8Array, pagesToRemove: number[]): P
 }
 
 export async function reorderPages(bytes: Uint8Array, order: number[]): Promise<Uint8Array> {
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const src = await loadDoc(bytes);
   const count = src.getPageCount();
   if (order.length !== count) throw new Error(`reorder: order length ${order.length} != ${count}`);
   const out = await PDFDocument.create();
@@ -104,7 +159,7 @@ export async function rotatePages(
   targets: number[],
   degrees: 90 | 180 | 270,
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   for (const n of targets) {
     const page = doc.getPage(n - 1);
     const cur = page.getRotation().angle;
@@ -117,7 +172,7 @@ export async function splitByRanges(
   bytes: Uint8Array,
   ranges: number[][],
 ): Promise<Uint8Array[]> {
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const src = await loadDoc(bytes);
   const out: Uint8Array[] = [];
   for (const range of ranges) {
     const doc = await PDFDocument.create();
@@ -129,7 +184,7 @@ export async function splitByRanges(
 }
 
 export async function extractPages(bytes: Uint8Array, targets: number[]): Promise<Uint8Array> {
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const src = await loadDoc(bytes);
   const doc = await PDFDocument.create();
   const pages = await doc.copyPages(src, targets.map((n) => n - 1));
   for (const p of pages) doc.addPage(p);
@@ -164,15 +219,14 @@ export interface FormInspectResult {
 }
 
 /**
- * Inspects the AcroForm of a PDF without modifying it. Loads with
- * ignoreEncryption:false so encrypted input throws (the caller routes it to
- * the decrypt flow). Never calls getForm() when no /AcroForm exists — that
+ * Inspects the AcroForm of a PDF without modifying it. Loads through loadDoc: owner-permission-only input is normalized,
+ * a real user password throws the typed PdfLockedError (mapped by the UI). Never calls getForm() when no /AcroForm exists — that
  * accessor would lazily CREATE one on the loaded doc.
  */
 export async function inspectFormFields(bytes: Uint8Array): Promise<FormInspectResult> {
   const { PDFName, PDFDict, PDFString, PDFHexString, PDFRef, PDFArray, PDFTextField } =
     await import('pdf-lib');
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const acroForm = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
   if (!acroForm) return { hasXFA: false, totalFields: 0, textFields: [] };
   const hasXFA = acroForm.has(PDFName.of('XFA'));
@@ -247,7 +301,7 @@ export async function fillTextFields(
 ): Promise<Uint8Array> {
   const { PDFTextField } = await import('pdf-lib');
   const fontkit = await import('@pdf-lib/fontkit');
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(fontTtf, { subset: true });
   const form = doc.getForm();
@@ -442,9 +496,8 @@ function setDaSize(dict: import('pdf-lib').PDFDict, da: string, size: number): v
 
 /**
  * Inspects every AcroForm field — text, checkbox, radio, dropdown, option
- * list, signature — without modifying the document. Loads with
- * ignoreEncryption:false so encrypted input throws (the caller routes it to
- * the decrypt flow). Refuses XFA exactly like inspectFormFields: pdf-lib
+ * list, signature — without modifying the document. Loads through loadDoc: owner-permission-only input is normalized,
+ * a real user password throws the typed PdfLockedError (mapped by the UI). Refuses XFA exactly like inspectFormFields: pdf-lib
  * deletes /XFA as unsupported the moment getForm() runs, so the XFA check
  * must precede any form access.
  */
@@ -465,7 +518,7 @@ export async function inspectFormFieldsAll(bytes: Uint8Array): Promise<FormInspe
     PDFOptionList,
     PDFSignature,
   } = pdfLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const acroForm = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
   if (!acroForm) return { hasXFA: false, totalFields: 0, hasSignature: false, fields: [] };
   const hasXFA = acroForm.has(PDFName.of('XFA'));
@@ -600,7 +653,7 @@ export async function fillFormFields(
   // `default` (vitest/Vite hoist named exports). Resolve either shape.
   const fontkit: typeof fontkitNs =
     'create' in fontkitNs ? fontkitNs : (fontkitNs as { default: typeof fontkitNs }).default;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(fontTtf, { subset: true });
   const form = doc.getForm();
@@ -1066,8 +1119,8 @@ function stampImageOnPage(
  * through visibleGeometry/visualToPageSpace, so a "top-right" stamp lands
  * top-right on screen for every /Rotate × CropBox combination (property-test
  * matrix in tests/watermark-engine.spec.ts, pdf.js as the independent
- * oracle). Loads with ignoreEncryption:false — an encrypted input throws the
- * typed EncryptedPDFError the UI routes to the decrypt flow (no swallowing).
+ * oracle). Loads through loadDoc: owner-permission-only input is normalized, and a real
+ * user password throws the typed PdfLockedError the UI maps to its unlock flow.
  */
 export async function stampWatermark(
   bytes: Uint8Array,
@@ -1076,8 +1129,7 @@ export async function stampWatermark(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   let font: import('pdf-lib').PDFFont | null = null;
   let image: import('pdf-lib').PDFImage | null = null;
   if (opts.mode === 'text') {
@@ -1116,8 +1168,7 @@ export async function stampWatermark(
  * Renders `template` per in-scope page (renderPageTemplate — pure module,
  * zero pdf-lib imports) and draws the result through the same rotation-aware
  * placement primitives as stampWatermark. {n} = actual page number +
- * (startNumber − 1); {total} = full page count regardless of scope. Same
- * ignoreEncryption:false + scope-clamping contract as stampWatermark.
+ * (startNumber − 1); {total} = full page count regardless of scope. Same loadDoc + scope-clamping contract as stampWatermark.
  */
 export async function applyPageNumbers(
   bytes: Uint8Array,
@@ -1126,8 +1177,7 @@ export async function applyPageNumbers(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const font = await embedRobotoSubset(doc, fontTtf);
   const total = doc.getPageCount();
   const style: StampStyle = {
@@ -1492,9 +1542,8 @@ function removeWatermarkBlocks(doc: PDFDocument, cfg: WmRemoveConfig): number {
  * spike's matching rules. Structural keys count over ALL pages (a watermark
  * is a doc-wide repetition; scoping narrows REMOVAL only, never the
  * watermark-ness signal). Typed failures: WatermarkNotFoundError (nothing
- * matched), WatermarkParseError (parse anomaly — output untouched). Loads
- * with ignoreEncryption:false — encrypted input propagates to the UI's
- * decrypt flow.
+ * matched), WatermarkParseError (parse anomaly — output untouched). Loads through loadDoc (owner-only normalized; real passwords throw
+ * PdfLockedError).
  */
 export async function removeWatermark(
   bytes: Uint8Array,
@@ -1502,10 +1551,9 @@ export async function removeWatermark(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
   const hint = opts.hint.trim();
   if (!hint) throw new WatermarkNotFoundError('Empty watermark hint.');
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const threshold = Math.max(2, Math.ceil(doc.getPageCount() * 0.8));
   const scope = new Set(selectPageIndices(doc, opts.pages));
   const removed = removeWatermarkBlocks(doc, { hint, scope, threshold });
@@ -1527,8 +1575,7 @@ export async function reverseOwnWatermark(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await loadDoc(bytes);
   const tag = readWmTag(doc);
   // Image-mode tags are recorded for honesty but v0.8.1 removes TEXT only
   // (spike C4: image stamps draw outside BT..ET — different machinery).
@@ -1654,8 +1701,8 @@ function redactDecodeString(obj: unknown): string | null {
 export async function redactCensus(bytes: Uint8Array): Promise<RedactCensusReport> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument, PDFArray, PDFDict, PDFName } = pdfLib;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const { PDFArray, PDFDict, PDFName } = pdfLib;
+  const doc = await loadDoc(bytes);
   const pageHits = new Map<number, RedactCensusKind[]>();
   const flag = (p1: number, kind: RedactCensusKind): void => {
     const list = pageHits.get(p1) ?? [];
@@ -2248,6 +2295,245 @@ function redactSurgicalRemove(
   return { refusedPages, removedBlocks };
 }
 
+
+// ─────────────────────── vector probe (v0.13 audit P1-4) ───────────────────────
+
+export interface RedactVectorProbeResult {
+  /** 1-based pages carrying vector paint/inline image/form-XObject that
+   * intersects a mark — the pipeline escalates them to raster BEFORE the
+   * first finalize (bytes of the original construct never reach the output). */
+  vectorPages: number[];
+}
+
+/**
+ * Pre-finalize detector. Conservative by design: any painting op whose
+ * CTM-transformed path bbox intersects a mark, ANY `sh`/`BI` token, or a
+ * form XObject whose BBox intersects a mark flags the PAGE for raster
+ * escalation. Clip tricks are NEVER used (the orphan rule: leftover bytes
+ * would still carry the secret). Over-refusal (→ raster) is the accepted
+ * trade; a clean text-only page must stay unflagged (over-refusal guard).
+ */
+export async function redactVectorProbe(
+  bytes: Uint8Array,
+  surgical: RedactSurgicalPage[],
+): Promise<RedactVectorProbeResult> {
+  const pdfLib = await import('pdf-lib');
+  pdfLibCache = pdfLib;
+  const { PDFName, PDFDict, PDFArray, PDFRawStream } = pdfLib;
+  const doc = await loadDoc(bytes);
+  const pages = doc.getPages();
+  const flagged = new Set<number>();
+  const flag = (p1: number): void => {
+    flagged.add(p1);
+  };
+
+  for (const s of surgical) {
+    if (!Number.isInteger(s.page) || s.page < 1 || s.page > pages.length) continue;
+    if (!s.rects.length) continue;
+    const page = pages[s.page - 1];
+    const eg = visibleGeometry(page);
+    const rects = s.rects.map((r) => {
+      const corners = [
+        visualToPageSpace(r.x, r.y, eg),
+        visualToPageSpace(r.x + r.w, r.y, eg),
+        visualToPageSpace(r.x, r.y + r.h, eg),
+        visualToPageSpace(r.x + r.w, r.y + r.h, eg),
+      ];
+      const xs = corners.map((c) => c.x);
+      const ys = corners.map((c) => c.y);
+      return {
+        x0: Math.min(...xs) - REDACT_CONTAIN_TOL,
+        y0: Math.min(...ys) - REDACT_CONTAIN_TOL,
+        x1: Math.max(...xs) + REDACT_CONTAIN_TOL,
+        y1: Math.max(...ys) + REDACT_CONTAIN_TOL,
+      };
+    });
+    const hits = (x0: number, y0: number, x1: number, y1: number): boolean =>
+      rects.some((r) => x0 < r.x1 && x1 > r.x0 && y0 < r.y1 && y1 > r.y0);
+
+    const resDict = doc.context.lookup(page.node.get(PDFName.of('Resources')));
+    const xobjDict =
+      resDict instanceof PDFDict ? doc.context.lookup(resDict.get(PDFName.of('XObject'))) : undefined;
+
+    for (const { stream } of redactPageStreams(doc, page)) {
+      const text = redactStreamText(stream);
+      if (text === null) {
+        flag(s.page);
+        continue;
+      }
+      let toks: RedactToken[];
+      try {
+        toks = redactTokenize(text);
+      } catch {
+        flag(s.page);
+        continue;
+      }
+      let ctm = [1, 0, 0, 1, 0, 0];
+      let lineWidth = 1;
+      const stack: { ctm: number[]; lineWidth: number }[] = [];
+      // Path points are converted to PAGE space the moment they are emitted:
+      // the CTM at painting time applies to the path as a whole.
+      let path: { x0: number; y0: number; x1: number; y1: number } | null = null;
+      const addPt = (x: number, y: number): void => {
+        const p = redactApply(ctm, x, y);
+        if (!path) path = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+        else {
+          path.x0 = Math.min(path.x0, p.x);
+          path.y0 = Math.min(path.y0, p.y);
+          path.x1 = Math.max(path.x1, p.x);
+          path.y1 = Math.max(path.y1, p.y);
+        }
+      };
+      for (let i = 0; i < toks.length; i += 1) {
+        const tok = toks[i];
+        if (tok.t !== 'op') continue;
+        switch (tok.v) {
+          case 'q':
+            stack.push({ ctm: ctm.slice(), lineWidth });
+            break;
+          case 'Q': {
+            const st = stack.pop();
+            if (st) {
+              ctm = st.ctm;
+              lineWidth = st.lineWidth;
+            }
+            break;
+          }
+          case 'cm': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 6) ctm = redactMul(p.slice(-6), ctm);
+            else flag(s.page);
+            break;
+          }
+          case 'w': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 1) lineWidth = p[p.length - 1];
+            else flag(s.page);
+            break;
+          }
+          case 'm':
+          case 'l': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 2) addPt(p[p.length - 2], p[p.length - 1]);
+            else flag(s.page);
+            break;
+          }
+          case 'c': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 6) {
+              // control points bound the curve conservatively
+              for (let k = 0; k < 6; k += 2) addPt(p[p.length - 6 + k], p[p.length - 6 + k + 1]);
+            } else flag(s.page);
+            break;
+          }
+          case 'v':
+          case 'y': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 4) {
+              for (let k = 0; k < 4; k += 2) addPt(p[p.length - 4 + k], p[p.length - 4 + k + 1]);
+            } else flag(s.page);
+            break;
+          }
+          case 're': {
+            const p = redactPendingNums(toks, i);
+            if (p.length >= 4) {
+              const [x, y, w, h] = p.slice(-4);
+              addPt(x, y);
+              addPt(x + w, y + h);
+            } else flag(s.page);
+            break;
+          }
+          case 'S':
+          case 's':
+          case 'f':
+          case 'F':
+          case 'f*':
+          case 'B':
+          case 'B*':
+          case 'b':
+          case 'b*': {
+            if (path) {
+              const scale = Math.max(Math.hypot(ctm[0], ctm[1]), Math.hypot(ctm[2], ctm[3]));
+              const pad = lineWidth > 0 ? (lineWidth * scale) / 2 : 0;
+              const box = path as { x0: number; y0: number; x1: number; y1: number };
+              if (hits(box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad)) flag(s.page);
+            }
+            path = null;
+            break;
+          }
+          case 'n':
+            path = null;
+            break;
+          case 'sh':
+            // Shading paints a domain, not a path bbox — clip semantics make
+            // bbox logic unsound, so ANY shading on a marked page refuses.
+            flag(s.page);
+            break;
+          case 'BI':
+            // Inline image placement cannot be parsed reliably; refuse.
+            flag(s.page);
+            break;
+          case 'Do': {
+            const nameTok = toks[i - 1];
+            if (!nameTok || nameTok.t !== 'name') {
+              flag(s.page);
+              break;
+            }
+            const xo =
+              xobjDict instanceof PDFDict
+                ? doc.context.lookup(xobjDict.get(PDFName.of(nameTok.v.replace(/^\//, ''))))
+                : undefined;
+            if (!(xo instanceof PDFRawStream)) {
+              flag(s.page);
+              break;
+            }
+            const sub = String(xo.dict.get(PDFName.of('Subtype')) ?? '');
+            if (sub === '/Image') break; // image retirement covers image XObjects
+            const bbox = doc.context.lookup(xo.dict.get(PDFName.of('BBox')));
+            const formMatrix = doc.context.lookup(xo.dict.get(PDFName.of('Matrix')));
+            if (!(bbox instanceof PDFArray) || bbox.size() < 4) {
+              flag(s.page);
+              break;
+            }
+            const nums = [0, 1, 2, 3].map((k) => Number(bbox.get(k) as unknown));
+            if (nums.some((n) => !Number.isFinite(n))) {
+              flag(s.page);
+              break;
+            }
+            const fm =
+              formMatrix instanceof PDFArray && formMatrix.size() >= 6
+                ? [0, 1, 2, 3, 4, 5].map((k) => Number(formMatrix.get(k) as unknown))
+                : [1, 0, 0, 1, 0, 0];
+            const full = redactMul(ctm, fm);
+            const corners = [
+              redactApply(full, nums[0], nums[1]),
+              redactApply(full, nums[2], nums[1]),
+              redactApply(full, nums[0], nums[3]),
+              redactApply(full, nums[2], nums[3]),
+            ];
+            const xs = corners.map((c) => c.x);
+            const ys = corners.map((c) => c.y);
+            if (
+              hits(
+                Math.min(...xs),
+                Math.min(...ys),
+                Math.max(...xs),
+                Math.max(...ys),
+              )
+            ) {
+              flag(s.page);
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+    }
+  }
+  return { vectorPages: [...flagged].sort((a, b) => a - b) };
+}
+
 // ─────────────────────────── images / annots / scrub / raster ───────────────────────────
 
 /** Deep clone of a PDF object graph for copy-on-write (refs stay refs). */
@@ -2762,6 +3048,16 @@ async function redactCollectScopedBlobs(
         addStream(`p${p1}/Contents[${i}]`, doc.context.lookup(contents.get(i)));
       }
     }
+    addStream(`p${p1}/Thumb`, doc.context.lookup(page.node.get(PDFName.of('Thumb'))));
+    const piece = doc.context.lookup(page.node.get(PDFName.of('PieceInfo')));
+    if (piece instanceof PDFDict) {
+      for (const [k, v] of piece.entries()) {
+        const app = doc.context.lookup(v);
+        if (app instanceof PDFDict) {
+          addStream(`p${p1}/PieceInfo${k}/Private`, doc.context.lookup(app.get(PDFName.of('Private'))));
+        }
+      }
+    }
     const annots = doc.context.lookup(page.node.get(PDFName.of('Annots')));
     if (annots instanceof PDFArray) {
       for (let i = 0; i < annots.size(); i += 1) {
@@ -2895,7 +3191,11 @@ export async function redactFinalize(
   const { PDFDocument, PDFName, PDFDict } = pdfLib;
   const secrets = spec.secrets.map((s) => s.trim()).filter((s) => s.length > 0);
   if (secrets.length === 0) throw new RedactRefusedError('No redaction marks were provided.');
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const loaded = await loadDocInternal(bytes);
+  const doc = loaded.doc;
+  // Census must parse the SAME normalized bytes: passing the original would
+  // run a second qpdf decrypt inside the same run (v0.13 audit).
+  const sourceBytes = loaded.normalizedBytes ?? bytes;
   const pageCount = doc.getPageCount();
   const clamp = (p: number): number | null => (Number.isInteger(p) && p >= 1 && p <= pageCount ? p : null);
 
@@ -2931,7 +3231,7 @@ export async function redactFinalize(
 
   // census gate: a surgical page carrying escalate-tier constructs must ride
   // the raster path instead (finding 7)
-  const census = await redactCensus(bytes);
+  const census = await redactCensus(sourceBytes);
   const flaggedPages = new Set(census.pages.map((p) => p.page));
   for (const p1 of surgicalScope.keys()) {
     if (flaggedPages.has(p1 + 1) && !rasterPages.has(p1 + 1)) {
@@ -2965,6 +3265,13 @@ export async function redactFinalize(
     await redactReplacePageWithRaster(doc, doc.getPage(r.page - 1), r.jpeg);
   }
 
+  // 5b. page-level thumbnail + piece-info streams can carry the secret
+  // (v0.13 P1-4). The delete is not trusted alone — the byte-scan below scans
+  // both channels and fails closed if residue survives.
+  for (const page of doc.getPages()) {
+    page.node.delete(PDFName.of('Thumb'));
+    page.node.delete(PDFName.of('PieceInfo'));
+  }
   // 6. full rewrite (never incremental) → 7. internal qpdf orphan-GC rewrite
   const rewritten = await doc.save({ useObjectStreams: false });
   let gc: Uint8Array;
@@ -3337,10 +3644,10 @@ export async function applyAnnotate(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument, PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFHexString, PDFString } = pdfLib;
+  const { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFHexString, PDFString } = pdfLib;
   let doc: import('pdf-lib').PDFDocument;
   try {
-    doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    doc = await loadDoc(bytes);
   } catch (e) {
     throw new AnnotationRefusedError(
       `The file cannot be annotated (encrypted or unreadable): ${e instanceof Error ? e.message : String(e)}`,
@@ -3534,10 +3841,9 @@ function addAnnotToPage(
 export async function annotateCompare(bytes: Uint8Array, rawMarks: CompareMark[]): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
   let doc: import('pdf-lib').PDFDocument;
   try {
-    doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    doc = await loadDoc(bytes);
   } catch (e) {
     throw new AnnotationRefusedError(
       `The file cannot be annotated (encrypted or unreadable): ${e instanceof Error ? e.message : String(e)}`,
@@ -3745,7 +4051,7 @@ export async function editTextRuns(
   if (runs.length === 0) throw new EditTextRefusedError('No text edits were provided.');
   let doc: PDFDocument;
   try {
-    doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    doc = await loadDoc(bytes);
   } catch (e) {
     throw new EditTextRefusedError(
       `The file cannot be edited (encrypted or unreadable): ${e instanceof Error ? e.message : String(e)}`,
@@ -3935,11 +4241,10 @@ export async function cropPages(
 ): Promise<Uint8Array> {
   const pdfLib = await import('pdf-lib');
   pdfLibCache = pdfLib;
-  const { PDFDocument } = pdfLib;
   if (boxes.length === 0) throw new CropRefusedError('No crop boxes were provided.');
   let doc: PDFDocument;
   try {
-    doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    doc = await loadDoc(bytes);
   } catch (e) {
     throw new CropRefusedError(
       `The file cannot be cropped (encrypted or unreadable): ${e instanceof Error ? e.message : String(e)}`,
@@ -4113,7 +4418,7 @@ export async function organizeExport(
   // Load each source ONCE + preflight refusals (signed, XFA).
   const docs: PDFDocument[] = [];
   for (let i = 0; i < sources.length; i += 1) {
-    const doc = await PDFDocument.load(sources[i]!, { ignoreEncryption: false });
+    const doc = await loadDoc(sources[i]!);
     if (docHasDigitalSignature(doc)) {
       throw new OrganizeUnsupportedError(
         `organize: source ${i + 1} carries a digital signature — mutation refused`,

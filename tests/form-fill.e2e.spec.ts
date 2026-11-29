@@ -101,9 +101,9 @@ test('XFA form refuses with the dedicated copy and a disabled CTA', async ({ pag
 
 test('encrypted form unlocks in place and the fields become fillable', async ({ page }) => {
   await page.setInputFiles('input[type="file"]', readFixture('form-vn-locked.pdf'));
-  await expect(page.getByText('File đang khóa mật khẩu.')).toBeVisible({ timeout: 30_000 });
-  await page.getByPlaceholder('Nhập mật khẩu của file').fill('pdftoolkit');
-  await page.getByRole('button', { name: 'Giải mã và điền form' }).click();
+  await expect(page.getByText('File đang khóa mật khẩu', { exact: false })).toBeVisible({ timeout: 30_000 });
+  await page.getByPlaceholder('Nhập mật khẩu').fill('pdftoolkit');
+  await page.getByRole('button', { name: 'Mở khóa' }).click();
   await expect(page.getByTestId('fields-title')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('fields-title')).toHaveText('8 trường biểu mẫu');
   await page.getByLabel('Họ và tên').fill('Phạm Thị Vui');

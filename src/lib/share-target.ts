@@ -21,6 +21,8 @@ import { appendPendingFiles } from './handoff';
 
 const SHARE_PARAM = 'share-target';
 const READY = { type: 'SHARE_TARGET_READY' } as const;
+/** Session-lifetime ledger of processed batch ids (duplicate sends). */
+const SEEN_KEY = 'pdftoolkit-share-seen';
 
 let initialized = false;
 
@@ -38,14 +40,48 @@ export function initShareTarget(): void {
     const sw = event.source;
     if (!(sw instanceof ServiceWorker)) return;
     if (new URL(sw.scriptURL).origin !== location.origin) return;
-    const data = event.data as { type?: string; files?: File[] } | null;
+    const data = event.data as { type?: string; id?: string; files?: File[] } | null;
     if (data?.type !== 'SHARE_TARGET_FILES') return;
     if (!Array.isArray(data.files) || data.files.length === 0) return;
+    if (data.id && seenBatch(data.id)) {
+      ack(data.id);
+      return;
+    }
     appendPendingFiles(data.files);
+    if (data.id) {
+      rememberBatch(data.id);
+      ack(data.id);
+    }
   });
 
   cleanShareParam();
   signalReady();
+}
+
+function seenBatch(id: string): boolean {
+  try {
+    const raw = sessionStorage.getItem(SEEN_KEY);
+    const ids: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    return ids.includes(id);
+  } catch {
+    return false;
+  }
+}
+
+function rememberBatch(id: string): void {
+  try {
+    const raw = sessionStorage.getItem(SEEN_KEY);
+    const ids: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    ids.push(id);
+    sessionStorage.setItem(SEEN_KEY, JSON.stringify(ids.slice(-20)));
+  } catch {
+    /* storage unavailable — the SW TTL remains the backstop */
+  }
+}
+
+/** Tell the SW this batch is fully handled (its only removal path). */
+function ack(id: string): void {
+  navigator.serviceWorker.controller?.postMessage({ type: 'SHARE_TARGET_ACK', id });
 }
 
 function cleanShareParam(): void {

@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { DecryptedNotice } from './decrypted-notice';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { pickDirectory } from '../../lib/dir-picker';
@@ -150,6 +152,7 @@ export function CompressTool() {
   const [result, setResult] = useState<CompressResult | null>(null);
   const [progress, setProgress] = useState<{ value: number; label: string } | null>(null);
   const [runError, setRunError] = useState<RunError | null>(null);
+  const [wasDecrypted, setWasDecrypted] = useState(false);
   const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lng = i18n.resolvedLanguage === 'en' ? 'en' : 'vi';
@@ -170,12 +173,13 @@ export function CompressTool() {
         const { info } = await engine.loadPdf(src.bytes);
         if (cancelled) return;
         setNumPages(info.numPages);
+        setWasDecrypted(info.wasDecrypted ?? false);
         setPageSizes(info.pageInfos.map((p) => ({ width: p.width, height: p.height })));
-      } catch {
+      } catch (e) {
         if (cancelled) return;
         setNumPages(0);
         setPageSizes([]);
-        setLoadErrorKey('compress.error_load');
+        setLoadErrorKey(isEncryptedError(e) ? 'file_locked' : 'compress.error_load');
       }
     })();
     return () => {
@@ -345,7 +349,7 @@ export function CompressTool() {
         finish(out, 'image', src.bytes.byteLength, src.file.name);
       }
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e);
       if (message === ENCODE_FAILED) {
         setRunError({ key: 'compress.err_encode' });
       } else {
@@ -429,6 +433,7 @@ export function CompressTool() {
       error={error}
       side={
         <>
+          <DecryptedNotice show={wasDecrypted} />
           <Button
             onClick={() => void run()}
             disabled={!src || numPages === 0 || busy || targetInvalid}

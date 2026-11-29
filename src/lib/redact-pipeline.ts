@@ -140,7 +140,7 @@ export function rectsIntersect(a: RedactRect, b: RedactRect, eps = 0.5): boolean
   );
 }
 
-export type RedactPhase = 'render' | 'finalize' | 'verify';
+export type RedactPhase = 'detect' | 'render' | 'finalize' | 'verify';
 
 export interface RedactRunHooks {
   onPhase?: (phase: RedactPhase, done: number, total: number) => void;
@@ -265,6 +265,24 @@ export async function runRedactionPipeline(
     }
   }
   let plan = planRedaction(census, input, sizeOf);
+
+  // v0.13 P1-4: vector/inline-image detection BEFORE the first finalize so
+  // the offending page joins rasterPages from the start (the surgical
+  // removal tier cannot strip painting ops; clip is never an option because
+  // the bytes would survive — orphan rule). Over-refusal → raster.
+  if (plan.surgical.length > 0) {
+    const { redactVectorProbe } = await import('../engine/pdf-lib');
+    hooks.onPhase?.('detect', 0, 1);
+    const probe = await redactVectorProbe(bytes, plan.surgical);
+    hooks.onPhase?.('detect', 1, 1);
+    if (probe.vectorPages.length > 0) {
+      plan = {
+        ...plan,
+        surgical: plan.surgical.filter((s) => !probe.vectorPages.includes(s.page)),
+        rasterPages: [...new Set([...plan.rasterPages, ...probe.vectorPages])].sort((a, b) => a - b),
+      };
+    }
+  }
 
   const { redactRasterScale } = await import('../engine/pdf-lib');
   const marksOf = (page: number) => input.marks.filter((m) => m.page === page);

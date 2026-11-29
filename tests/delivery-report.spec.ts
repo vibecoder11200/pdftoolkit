@@ -134,8 +134,7 @@ describe('retention budget', () => {
 
 describe('deliverBytesMulti — desktop session writer', () => {
   const okFs = (dir: string) => (cmd: string) => {
-    if (cmd === 'plugin:dialog|open') return Promise.resolve(dir);
-    if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok' });
+    if (cmd === 'save_session_begin') return Promise.resolve({ token: 'tok', path: dir });
     if (cmd === 'save_session_write') return Promise.resolve({ ok: true, path: `${dir}\\${'a'}.pdf` });
     if (cmd === 'save_session_end') return Promise.resolve(null);
     throw new Error(`unexpected command: ${cmd}`);
@@ -150,8 +149,7 @@ describe('deliverBytesMulti — desktop session writer', () => {
     const report = await deliverBytesMulti(entries);
     expect(report.overall).toBe('complete');
     expect(report.entries.map((e) => e.status)).toEqual(['saved', 'saved']);
-    // exactly ONE dialog open, one begin, per-file writes
-    expect(internals.invoke.mock.calls.filter((c) => c[0] === 'plugin:dialog|open')).toHaveLength(1);
+    // exactly ONE begin (the dialog lives in Rust now), per-file writes
     expect(internals.invoke.mock.calls.filter((c) => c[0] === 'save_session_begin')).toHaveLength(1);
     expect(internals.invoke.mock.calls.filter((c) => c[0] === 'save_session_write')).toHaveLength(2);
     const last = internals.invoke.mock.calls.at(-1);
@@ -160,12 +158,13 @@ describe('deliverBytesMulti — desktop session writer', () => {
 
   it('cancelled folder picker → cancelled, zero writes, session never begun', async () => {
     internals.invoke.mockImplementation((cmd: string) =>
-      cmd === 'plugin:dialog|open' ? Promise.resolve(null) : Promise.resolve(null),
+      cmd === 'save_session_begin' ? Promise.reject('Cancelled') : Promise.resolve(null),
     );
     const report = await deliverBytesMulti([{ bytes: b(1), filename: 'a.pdf' }]);
     expect(report.overall).toBe('cancelled');
     expect(report.entries).toEqual([]);
-    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_begin')).toBe(false);
+    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_write')).toBe(false);
+    expect(internals.invoke.mock.calls.some((c) => c[0] === 'save_session_end')).toBe(false);
   });
 
   it('begin failure → failed report, no writes, no end (no session existed)', async () => {

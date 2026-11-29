@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapLoadErrorText } from '../../lib/load-error';
 import { useTranslation } from 'react-i18next';
 import { PDFDocument } from 'pdf-lib';
 
@@ -105,7 +106,7 @@ export function ScanCleanupTool() {
         }
         setSrc({ bytes: owned, name: file.name, numPages: n, sizes });
       } catch (e) {
-        const d = engineErrorDetail(e, t('cleanup.err_load'), { title: t('cleanup.err_crash_title'), detail: t('cleanup.err_crash') }, () => setLoadError(null));
+        const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'cleanup.err_load'), { title: t('cleanup.err_crash_title'), detail: t('cleanup.err_crash') }, () => setLoadError(null));
         setLoadError(typeof d === 'string' ? d : (d.detail ?? t('cleanup.err_load')));
       } finally {
         endJob('cleanup-intake');
@@ -221,7 +222,7 @@ export function ScanCleanupTool() {
       await delivery.deliver([{ filename: `${stem}-da-ve-sinh.pdf`.replace('-da-ve-sinh', t('cleanup.suffix')), bytes }]);
       setProgress(0, 0);
     } catch (e) {
-      const d = engineErrorDetail(e, t('cleanup.err_run'), { title: t('cleanup.err_crash_title'), detail: t('cleanup.err_crash') }, () => void exportPdf());
+      const d = engineErrorDetail(e, mapLoadErrorText(e, t, 'cleanup.err_run'), { title: t('cleanup.err_crash_title'), detail: t('cleanup.err_crash') }, () => void exportPdf());
       setRunError(typeof d === 'string' ? d : (d.detail ?? t('cleanup.err_run')));
     } finally {
       setBusy(false);

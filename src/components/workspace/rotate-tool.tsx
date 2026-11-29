@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
@@ -68,7 +69,7 @@ export function RotateTool() {
         if (cancelled || genRef.current !== gen) return;
         setNumPages(0);
         setSelected(new Set());
-        setRunError(e instanceof Error ? e.message : String(e));
+        setRunError(isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e));
       }
     })();
     return () => {
@@ -119,7 +120,7 @@ export function RotateTool() {
         setProgress(null); // picker cancelled — not an error
       }
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e);
       setRunError(t('rotate.err_failed', { message }));
       setProgress(null);
     }

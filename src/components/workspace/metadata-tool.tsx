@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { isEncryptedError } from '../../lib/suggest';
 import { useTranslation } from 'react-i18next';
-import { PDFDocument } from 'pdf-lib';
 import { useDropFiles } from '../../hooks/use-drop-files';
 import { takePendingFiles } from '../../lib/handoff';
 import { sniffPdfMagic } from '../../lib/file-accept';
+import { loadDocMain } from '../../lib/load-doc-main';
 import { deliverBytes } from '../../lib/download';
 import { formatBytes } from '../../lib/format';
 import { Dropzone } from '../ui/dropzone';
@@ -96,8 +97,7 @@ export function MetadataTool() {
           setLoadErrorKey('metadata.err_not_pdf');
           return;
         }
-        // pdf-lib getters on the main thread; the frozen worker is untouched.
-        const doc = await PDFDocument.load(src.bytes.slice());
+        const doc = await loadDocMain(src.bytes);
         if (genRef.current !== gen) return;
         setForm({
           title: doc.getTitle() ?? '',
@@ -108,11 +108,11 @@ export function MetadataTool() {
           producer: doc.getProducer() ?? '',
         });
         setCreationDate(doc.getCreationDate() ?? null);
-      } catch {
+      } catch (e) {
         if (genRef.current !== gen) return;
         setForm(EMPTY_FORM);
         setCreationDate(null);
-        setLoadErrorKey('metadata.error_load');
+        setLoadErrorKey(isEncryptedError(e) ? 'file_locked' : 'metadata.error_load');
       }
     })();
   }, [src]);
@@ -130,7 +130,7 @@ export function MetadataTool() {
     setBusy(true);
     try {
       setProgress({ value: 20, label: t('metadata.progress_saving') });
-      const doc = await PDFDocument.load(src.bytes.slice());
+      const doc = await loadDocMain(src.bytes);
       doc.setTitle(form.title);
       doc.setAuthor(form.author);
       doc.setSubject(form.subject);

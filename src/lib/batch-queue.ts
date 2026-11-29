@@ -11,6 +11,7 @@
  */
 
 import { artifactRegistry } from './runtime-artifacts';
+import { isEncryptedError } from './suggest';
 
 export type QueueItemState =
   | 'queued'
@@ -27,10 +28,12 @@ const TRANSITIONS: Record<QueueItemState, QueueItemState[]> = {
   queued: ['running', 'cancelled'],
   running: ['awaiting-input', 'paused', 'succeeded', 'failed', 'cancelled'],
   'awaiting-input': ['running', 'failed', 'cancelled'],
-  paused: ['running', 'cancelled'],
+  // v0.13: pause releases the heavy slot, so resume RE-QUEUES the item.
+  paused: ['queued', 'running', 'cancelled'],
   succeeded: [],
   failed: ['queued'],
   cancelled: [],
+  // paused: ['running', 'cancelled'] above — resume re-queues (v0.13)
 };
 
 export class IllegalTransitionError extends Error {
@@ -40,11 +43,16 @@ export class IllegalTransitionError extends Error {
   }
 }
 
-export function transition(item: { state: QueueItemState }, to: QueueItemState): void {
+export function transition(
+  item: { state: QueueItemState },
+  to: QueueItemState,
+  onChange?: () => void,
+): void {
   if (!TRANSITIONS[item.state].includes(to)) {
     throw new IllegalTransitionError(item.state, to);
   }
   item.state = to;
+  onChange?.();
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +115,8 @@ export interface QueueItem {
   parkReject?: (e: unknown) => void;
   /** Pause requested: honored at the next safe boundary. */
   pauseRequested?: boolean;
+  /** i18n key for the panel (never raw English engine text). */
+  errorKey?: string;
   cancelRequested?: boolean;
 }
 
@@ -157,9 +167,14 @@ export function validatePlan(
 export interface QueueRunnerOptions {
   registry: Map<string, QueueOperation>;
   /** Delivery fn (phase-3 contract): returns per-entry status. */
-  deliver: (artifacts: OutputArtifact[]) => Promise<{ artifactId: string; status: string }[]>;
+  deliver: (artifacts: OutputArtifact[]) => Promise<{
+    entries: { artifactId: string; status: string }[];
+    overall: string;
+  }>;
   /** Simultaneous heavy executions — default 1 (plan: one heavy slot). */
   heavySlots?: number;
+  /** State-change hook (the store's syncJob — Settings unlocks when empty). */
+  onChange?: () => void;
 }
 
 /** Handoff shape the NEXT step consumes as its input File (prior artifact). */
@@ -167,9 +182,9 @@ const stepInput = (a: OutputArtifact) => ({ bytes: a.bytes, name: a.filename, mi
 
 export class BatchQueue {
   readonly items: QueueItem[] = [];
-  /** Items currently occupying a heavy slot. A PAUSED item KEEPS its slot
-   * (its artifact lease is released at pause; the slot stays held so resume
-   * re-enters without re-queueing); cancelled-while-paused releases it. */
+  /** Items currently occupying a heavy slot. v0.13: pausing RELEASES the
+   * slot (the queue keeps moving); resume re-queues and the deliveredIds
+   * ledger + retained artifacts make re-entry safe. */
   private readonly holding = new Set<string>();
 
   constructor(private readonly opts: QueueRunnerOptions) {}
@@ -202,7 +217,7 @@ export class BatchQueue {
     const wasAwaiting = item.state === 'awaiting-input';
     item.cancelRequested = true;
     if (item.state === 'queued' || wasPaused || wasAwaiting) {
-      transition(item, 'cancelled');
+      transition(item, 'cancelled', this.opts.onChange);
       if (wasPaused) this.holding.delete(item.id); // no parked runItem to clean up
       if (wasAwaiting) {
         const reject = item.parkReject;
@@ -226,7 +241,7 @@ export class BatchQueue {
 
   private async runItem(item: QueueItem): Promise<void> {
     if (!this.holding.has(item.id)) {
-      transition(item, 'running');
+      transition(item, 'running', this.opts.onChange);
       this.holding.add(item.id);
     }
     const lease = artifactRegistry.acquire(`queue:${item.id}`, 'export', { bytes: 0 });
@@ -239,8 +254,9 @@ export class BatchQueue {
         if (item.cancelRequested) throw new CancelledError();
         if (item.pauseRequested) {
           item.pauseRequested = false;
-          transition(item, 'paused');
-          return; // resume() re-enters runItem; slot kept by design
+          transition(item, 'paused', this.opts.onChange);
+          this.holding.delete(item.id); // release the heavy slot (v0.13)
+          return; // resume() re-queues; ledger/artifacts survive
         }
         const step = item.plan[s]!;
         const op = this.opts.registry.get(step.operationId);
@@ -266,7 +282,7 @@ export class BatchQueue {
               // terminal state while parked (no IllegalTransitionError).
               item.parkResolve = resolve;
               item.parkReject = reject;
-              transition(item, 'awaiting-input');
+              transition(item, 'awaiting-input', this.opts.onChange);
             }),
         });
         if (item.cancelRequested) throw new CancelledError();
@@ -277,38 +293,57 @@ export class BatchQueue {
         item.progress = Math.min(0.999, (s + 1) / item.plan.length);
         item.stepIndex = s + 1;
       }
+      // Pause is honored at the LAST safe boundary: operation finished,
+      // nothing delivered yet. Release the slot so the queue keeps moving;
+      // resume re-queues and the ledger prevents double delivery.
+      if (item.pauseRequested) {
+        item.pauseRequested = false;
+        transition(item, 'paused', this.opts.onChange);
+        this.holding.delete(item.id);
+        return;
+      }
       // DELIVERY with ledger (never duplicate across retry)
       const fresh = item.artifacts.filter((a) => !item.deliveredIds.has(a.artifactId));
       if (fresh.length === 0) {
-        transition(item, 'succeeded');
+        transition(item, 'succeeded', this.opts.onChange);
         item.progress = 1;
         return;
       }
-      const results = await this.opts.deliver(fresh);
-      for (const r of results) {
+      const report = await this.opts.deliver(fresh);
+      if (report.overall === 'cancelled') {
+        // Picker cancel is NOT a failure and must not show "done".
+        transition(item, 'paused', this.opts.onChange);
+        return;
+      }
+      for (const r of report.entries) {
         if (r.status === 'saved' || r.status === 'dispatched') item.deliveredIds.add(r.artifactId);
+      }
+      // Delivered bytes are released; filename/mime/id stay for the ledger.
+      for (const a of item.artifacts) {
+        if (item.deliveredIds.has(a.artifactId)) a.bytes = new Uint8Array(0);
       }
       const allDone = item.artifacts.every((a) => item.deliveredIds.has(a.artifactId));
       if (allDone) {
-        transition(item, 'succeeded');
+        transition(item, 'succeeded', this.opts.onChange);
         item.progress = 1;
       } else {
-        transition(item, 'failed');
-        item.error = 'delivery partial/failed (retry delivers ONLY undelivered ids)';
+        transition(item, 'failed', this.opts.onChange);
+        item.errorKey = 'queue.err_delivery';
       }
     } catch (e) {
       if (item.state === 'paused') return; // paused inside executor: stay
       if (e instanceof CancelledError) {
-        if (item.state !== 'cancelled') transition(item, 'cancelled');
+        if (item.state !== 'cancelled') transition(item, 'cancelled', this.opts.onChange);
       } else {
-        transition(item, 'failed');
+        transition(item, 'failed', this.opts.onChange);
+        item.errorKey = isEncryptedError(e) ? 'queue.err_locked' : 'queue.err_delivery';
         item.error = e instanceof Error ? e.message : String(e);
       }
     } finally {
       if (item.state !== 'paused') this.holding.delete(item.id);
       lease.release();
-      if (['succeeded', 'failed', 'cancelled'].includes(item.state)) {
-        void this.pump(); // slot freed: start the next queued item
+      if (['succeeded', 'failed', 'cancelled', 'paused'].includes(item.state)) {
+        void this.pump(); // slot freed (incl. pause): start the next queued item
       }
     }
   }
@@ -318,17 +353,22 @@ export class BatchQueue {
     const item = this.items.find((i) => i.id === id);
     if (!item) return;
     if (item.state === 'failed') {
-      transition(item, 'queued'); // retry recomputes from stepIndex + artifacts
+      item.pauseRequested = false;
+      item.errorKey = undefined;
+      transition(item, 'queued', this.opts.onChange); // retry from stepIndex + artifacts
       void this.pump();
       return;
     }
     if (item.state === 'paused') {
-      transition(item, 'running');
-      void this.runItem(item); // slot still held from the pause
+      // v0.13: pause released the slot, so resume re-queues (never bypasses
+      // the slot budget). deliveredIds/artifacts survive → no double delivery.
+      item.pauseRequested = false;
+      transition(item, 'queued', this.opts.onChange);
+      void this.pump();
       return;
     }
     if (item.state === 'awaiting-input') {
-      transition(item, 'running');
+      transition(item, 'running', this.opts.onChange);
       const resolve = item.parkResolve;
       const reject = item.parkReject;
       item.parkResolve = undefined;

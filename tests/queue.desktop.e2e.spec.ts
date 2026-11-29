@@ -34,7 +34,7 @@ test("queue desktop: merge -> one directory pick, session-writer delivery", asyn
   await page.getByTestId("queue-add").click();
   await expect(page.getByTestId("queue-item-state")).toContainText("Hoàn tất", { timeout: 90_000 });
   const calls = await readCalls(page);
-  const dialogPicks = calls.filter((c) => c.cmd === "plugin:dialog|open").length;
+  const dialogPicks = calls.filter((c) => c.cmd === "save_session_begin").length;
   const fsWrites = calls.filter((c) => c.cmd.startsWith("plugin:fs|")).length;
   expect(dialogPicks).toBe(1);
   expect(fsWrites).toBe(0);
@@ -76,7 +76,7 @@ test("queue desktop: organize -> one pick, one session-writer write", async ({ p
   await page.getByTestId("queue-add").click();
   await expect(page.getByTestId("queue-item-state")).toContainText("Hoàn tất", { timeout: 90_000 });
   const calls = await readCalls(page);
-  expect(calls.filter((c) => c.cmd === "plugin:dialog|open").length).toBe(1);
+  expect(calls.filter((c) => c.cmd === "save_session_begin").length).toBe(1);
   expect(calls.filter((c) => c.cmd.startsWith("plugin:fs|")).length).toBe(0);
   expect(calls.filter((c) => c.cmd === "save_session_begin").length).toBe(1);
   const writes = calls.filter((c) => c.cmd === "save_session_write");

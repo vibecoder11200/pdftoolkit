@@ -1,3 +1,5 @@
+import { loadDocMain } from '../../lib/load-doc-main';
+import { isEncryptedError } from '../../lib/suggest';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDropFiles } from '../../hooks/use-drop-files';
@@ -282,7 +284,7 @@ export function SignTool() {
         if (cancelled) return;
         setRunError({
           key: 'sign.err_failed',
-          values: { message: e instanceof Error ? e.message : String(e) },
+          values: { message: isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e) },
         });
       }
     })();
@@ -318,7 +320,7 @@ export function SignTool() {
       } catch (e) {
         setRunError({
           key: 'sign.err_failed',
-          values: { message: e instanceof Error ? e.message : String(e) },
+          values: { message: isEncryptedError(e) ? t('file_locked') : e instanceof Error ? e.message : String(e) },
         });
       }
     };
@@ -410,8 +412,7 @@ export function SignTool() {
     setBusy(true);
     try {
       setProgress({ value: 15, label: t('sign.progress_working') });
-      const { PDFDocument } = await import('pdf-lib');
-      const doc = await PDFDocument.load(src.bytes.slice());
+      const doc = await loadDocMain(src.bytes);
       if (sig) {
         const embedded = await doc.embedPng(sig.bytes);
         const iw = embedded.width;

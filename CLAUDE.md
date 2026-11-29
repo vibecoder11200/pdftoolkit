@@ -1,7 +1,7 @@
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **pdftoolkit** (3922 symbols, 10094 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **pdftoolkit** (5222 symbols, 13328 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
@@ -71,18 +71,18 @@ This project is indexed by GitNexus as **pdftoolkit** (3922 symbols, 10094 relat
 
 ## 3. Two test runners share `tests/`
 
-- `npm test` (vitest, node-side): `engine.spec.ts`, `matrix.spec.ts`,
-  `thumbnails.spec.tsx`. `tests/smoke.spec.ts` is excluded in `vite.config.ts`.
-- `npm run test:e2e` (Playwright, chromium): `testMatch` is only
-  `**/smoke.spec.ts`.
-- New node-side spec: just add the file. New browser-side spec: update BOTH
-  `playwright.config.ts` (`testMatch`) and `vite.config.ts` (vitest `exclude`)
-  — otherwise each runner picks up the other's specs and both suites go red.
-- `npm test` needs fixtures first: `node tests/fixtures/gen.mjs` (fixtures are
-  gitignored).
-- The 100MB tier is opt-in: `node tests/fixtures/gen.mjs --large` then
-  `MATRIX_100MB=1 npx vitest run tests/matrix.spec.ts`. Fixture generation
-  needs a big heap: `NODE_OPTIONS=--max-old-space-size=8192`.
+Suffix-based split (authoritative description: AGENTS.md §3 — do not copy
+the details here, they drift):
+
+- `npm test` runs vitest over everything EXCEPT `tests/*.e2e.spec.ts`.
+- `npm run test:e2e` runs Playwright over `**/*.e2e.spec.ts` with two
+  projects: `chromium` (web dist) and `desktop` (`*.desktop.e2e.spec.ts`).
+- New node spec: name it `foo.spec.ts(x)`. New browser spec:
+  `foo.e2e.spec.ts`; desktop flavor: `foo.desktop.e2e.spec.ts`. The suffix
+  is the only registration mechanism.
+- Fixtures first: `node tests/fixtures/gen.mjs`
+  (`NODE_OPTIONS=--max-old-space-size=8192`). The 100MB tier is opt-in via
+  `--large` + `MATRIX_100MB=1`.
 
 ## 4. Build invariants (breaking any of these ships a broken app)
 

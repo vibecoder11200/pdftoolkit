@@ -15,9 +15,9 @@ import { ContinueChip } from './continue-chip';
 import { PresetBanner } from './preset-banner';
 import { useLastOutput } from '../../hooks/use-last-output';
 import { XIcon } from '../ui/icons';
+import { normalizeImageOrientation } from '../../lib/image-intake';
 
 const ACCEPT = 'image/jpeg,.jpg,.jpeg,image/png,.png';
-const JPEG_QUALITY = 0.92;
 
 interface ToolError {
   key: string;
@@ -41,34 +41,6 @@ function isPng(file: File): boolean {
   if (file.type === 'image/png') return true;
   if (file.type === 'image/jpeg') return false;
   return /\.png$/i.test(file.name);
-}
-
-// Decode with EXIF orientation applied by the browser. Never parse EXIF manually.
-async function decodeOriented(file: File): Promise<ImageBitmap> {
-  try {
-    return await createImageBitmap(file, { imageOrientation: 'from-image' });
-  } catch {
-    return await createImageBitmap(file);
-  }
-}
-
-async function bitmapToBytes(bitmap: ImageBitmap, png: boolean): Promise<Uint8Array> {
-  const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('canvas 2d unavailable');
-  if (!png) {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-  }
-  ctx.drawImage(bitmap, 0, 0);
-  const mime = png ? 'image/png' : 'image/jpeg';
-  const blob = await new Promise<Blob | null>((res) =>
-    png ? canvas.toBlob(res, mime) : canvas.toBlob(res, mime, JPEG_QUALITY),
-  );
-  if (!blob) throw new Error('encode failed');
-  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export function ImgToPdfTool() {
@@ -137,7 +109,7 @@ export function ImgToPdfTool() {
   useEffect(() => {
     const taken = takePendingFiles();
     if (taken?.files.length) addFiles(taken.files);
-  }, []);
+  }, [addFiles]);
 
   const removeAt = (index: number) => {
     setFiles((prev) => prev.filter((_, i) => i !== index));
@@ -166,25 +138,20 @@ export function ImgToPdfTool() {
           value: Math.round((i / files.length) * 100),
           label: t('img-to-pdf.progress_working', { current: i + 1, total: files.length }),
         });
-        const bitmap = await decodeOriented(file);
-        try {
-          if (bitmap.width === 0 || bitmap.height === 0) throw new Error('empty image');
-          const png = isPng(file);
-          const bytes = await bitmapToBytes(bitmap, png);
-          const embedded = png ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-          const scale = Math.min(pageW / bitmap.width, pageH / bitmap.height);
-          const w = bitmap.width * scale;
-          const h = bitmap.height * scale;
-          const page = doc.addPage(PageSizes.A4);
-          page.drawImage(embedded, {
-            x: (pageW - w) / 2,
-            y: (pageH - h) / 2,
-            width: w,
-            height: h,
-          });
-        } finally {
-          bitmap.close();
-        }
+        const png = isPng(file);
+        const { bytes, width, height } = await normalizeImageOrientation(file, png);
+        if (width === 0 || height === 0) throw new Error('empty image');
+        const embedded = png ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+        const scale = Math.min(pageW / width, pageH / height);
+        const w = width * scale;
+        const h = height * scale;
+        const page = doc.addPage(PageSizes.A4);
+        page.drawImage(embedded, {
+          x: (pageW - w) / 2,
+          y: (pageH - h) / 2,
+          width: w,
+          height: h,
+        });
       }
       const out = await doc.save();
       if (await deliverBytes(out, 'images.pdf', dest)) {

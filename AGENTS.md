@@ -1,7 +1,7 @@
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **pdftoolkit** (3922 symbols, 10094 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **pdftoolkit** (5222 symbols, 13328 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
@@ -491,6 +491,43 @@ This project is indexed by GitNexus as **pdftoolkit** (3922 symbols, 10094 relat
   names stay locale-invariant (`-so-trang.pdf`,
   `-giu-dau-trang.pdf`).
 
+### v0.13 audit-fix invariants (2026-11-30)
+
+- **(a) Encrypted input**: every engine load goes through `loadDoc`
+  (`src/engine/pdf-lib.ts`); owner-permission-only PDFs are normalized once
+  via qpdf `--password=` (≤64MB `MAX_IMPLICIT_DECRYPT_BYTES`), real user
+  passwords throw typed `PdfLockedError` (message also contains "encrypted").
+  `loadPdf` reports `wasDecrypted`; main-thread consumers use
+  `loadDocMain` + the worker `decryptEmptyPassword` op. `redactFinalize`
+  parses census from the SAME normalized bytes (single decrypt).
+- **(b) Redact vector tier**: `redactVectorProbe` runs BEFORE the first
+  finalize; CTM-transformed path bboxes, `sh`, `BI` and form XObjects
+  intersecting a mark escalate the page to raster (never clip — bytes would
+  survive). `/Thumb` + `/PieceInfo` are deleted before save AND scanned by
+  the scoped byte-scan (fail closed).
+- **(c) Queue**: `transition(item, next, onChange)` notifies the store
+  (`syncJob` unlocks Settings when empty); `enqueue` fans N files into N
+  items for `cardinality.in === 'one'`; pause is honored before delivery and
+  RELEASES the heavy slot (resume re-queues; ledger prevents double
+  delivery); delivered artifact bytes are released; errors render
+  `item.errorKey` (`queue.err_locked` for `PdfLockedError`).
+- **(d) Delivery cancel**: `deliverSingle` returning false resolves
+  `{ overall: 'cancelled', entries: [] }` and keeps `report` null — no failed
+  bar, no "done" progress.
+- **(e) Rust save_writer**: the folder dialog lives in
+  `save_session_begin(app)` (spawn_blocking) — the webview no longer names
+  the multi-file directory; typed `SaveBeginError{Cancelled,Io}`; basename
+  length counts UTF-16 units, reserved names include COM¹/²/³ + LPT¹/²/³;
+  TTL is idle time since the last successful write; writes run in
+  `spawn_blocking`.
+- **(f) CSP**: web meta has NO `frame-ancestors` (ignored in meta) and
+  `src/frame-bust.ts` runs first in `main.tsx`; desktop CSP/tauri.conf KEEP
+  `frame-ancestors`. Update `temp/csp-baseline-index.html` with the change.
+- **(g) Share-target ACK**: SW flush posts batches with ids and keeps them
+  until the page asserts `SHARE_TARGET_ACK` (sender scope + ready-client
+  gate, 5s re-send suppression, TTL purge). The page keeps a
+  sessionStorage seen-batch ledger.
+
 ## 5. GitHub Pages deploy
 
 - Site: https://vibecoder11200.github.io/pdftoolkit/ — deployed from `main` by
@@ -512,10 +549,11 @@ This project is indexed by GitNexus as **pdftoolkit** (3922 symbols, 10094 relat
   on the overlay box; drags landing below the viewport fold are SILENTLY
   DROPPED (two launch-kit capture incidents — keep y ≤ ~0.20 at 900px
   viewport height).
-- **The app locale is FORCED to `vi`** (`lng: 'vi'` in `src/i18n.ts`
-  init) — preseeding `i18nextLng` in localStorage is a NO-OP (the
-  detector never runs). Tests/captures switch language ONLY via the nav
-  toggle: desktop has direct VI/EN buttons (`sm:flex`); phone hides them
+- **Default locale is `vi`; the stored choice wins** (`lng:` in
+  `src/i18n.ts` reads `readStoredLng()` → `'en'` only when localStorage
+  `i18nextLng === 'en'`, else `'vi'`; VI is bundled, EN lazy). Tests/captures
+  switch language ONLY via the nav toggle: desktop has direct VI/EN buttons
+  (`sm:flex`); phone hides them
   behind the hamburger — open the menu, click EN, then close it via
   `button[aria-expanded="true"][aria-controls="mobile-nav-panel"]`
   (clicking `header button` last hits EN again inside the panel and
@@ -545,6 +583,9 @@ All green before reporting complete:
 
 ```bash
 npx tsc --noEmit && npm test && npm run build && npm run test:e2e
+cd src-tauri && cargo test
 ```
 
-(e2e runs against `dist/`, so build must precede it.)
+(e2e runs against `dist/`, so build must precede it. `cargo test` is mandatory
+whenever `src-tauri/` changed — the v0.13 save_writer hardening added
+basename/TTL tests there.)

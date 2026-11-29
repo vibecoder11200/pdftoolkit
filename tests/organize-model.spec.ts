@@ -108,12 +108,52 @@ describe('organize model — instance identity', () => {
       afterInstanceId: null,
       sourceId: 'B',
       sourcePages: [3, 1],
+      rotations: [90, 180],
     });
-    expect(out.instances.map((p) => [p.sourceId, p.sourcePage])).toEqual([
-      ['B', 3],
-      ['B', 1],
-      ['A', 1],
+    expect(out.instances.map((p) => [p.sourceId, p.sourcePage, p.rotation])).toEqual([
+      ['B', 3, 90],
+      ['B', 1, 180],
+      ['A', 1, 0],
     ]);
+  });
+
+  it('v0.13: insertSource keeps original rotations; rotateStep adds the delta', () => {
+    const out = apply(manifestOf(src('A', 1)), {
+      type: 'insertSource',
+      afterInstanceId: null,
+      sourceId: 'B',
+      sourcePages: [1, 2],
+      rotations: [90, 270],
+    });
+    const rotated = apply(out, {
+      type: 'rotate',
+      instanceIds: [out.instances[0]!.instanceId],
+      delta: 90,
+    });
+    expect(rotated.instances[0]!.rotation).toBe(180);
+    expect(rotated.instances[1]!.rotation).toBe(270);
+  });
+
+  it('v0.13: blank insert stays upright, duplicate carries its source rotation', () => {
+    const base = apply(manifestOf(src('A', 1)), {
+      type: 'insertSource',
+      afterInstanceId: null,
+      sourceId: 'B',
+      sourcePages: [1],
+      rotations: [270],
+    });
+    const dup = apply(base, {
+      type: 'duplicate',
+      instanceIds: [base.instances[0]!.instanceId],
+    });
+    expect(dup.instances[1]!.rotation).toBe(270);
+    const blank = apply(dup, {
+      type: 'insertBlank',
+      afterInstanceId: null,
+      count: 1,
+      spec: { widthPt: 595, heightPt: 842 },
+    });
+    expect(blank.instances[0]!.rotation).toBe(0);
   });
 
   it('model has no extract command — extraction composes delete + export at the UI layer', () => {

@@ -133,7 +133,7 @@ describe('BatchQueue execution + delivery ledger', () => {
       ]),
       deliver: async (arts) => {
         for (const a of arts) deliveries.push(a.artifactId);
-        return arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' }));
+        return { entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })), overall: 'complete' };
       },
     });
     const item = q.enqueue(
@@ -158,10 +158,13 @@ describe('BatchQueue execution + delivery ledger', () => {
       registry: new Map([['merge', op('merge', { in: 'many', out: 'one' })]]),
       deliver: async (arts) => {
         calls.push(arts.map((a) => a.artifactId));
-        return arts.map((a) => ({
-          artifactId: a.artifactId,
-          status: calls.length === 1 && a.artifactId !== 'out-1' ? 'failed' : 'saved',
-        }));
+        return {
+          entries: arts.map((a) => ({
+            artifactId: a.artifactId,
+            status: calls.length === 1 && a.artifactId !== 'out-1' ? 'failed' : 'saved',
+          })),
+          overall: 'complete',
+        };
       },
     });
     const m = op('merge', { in: 'many', out: 'many' }, async () => [
@@ -193,7 +196,10 @@ describe('BatchQueue execution + delivery ledger', () => {
     });
     const q = new BatchQueue({
       registry: new Map([['boom', boom]]),
-      deliver: async (arts) => arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
     });
     const item = q.enqueue([{ operationId: 'boom', options: {} }], [file('a.pdf')]);
     void q.pump();
@@ -211,7 +217,10 @@ describe('cancellation + pause at safe boundaries', () => {
       registry: new Map([
         ['x', op('x', { in: 'one', out: 'one' }, async () => { ran = true; return [artifact('x')]; })],
       ]),
-      deliver: async (arts) => arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
     });
     const item = q.enqueue([{ operationId: 'x', options: {} }], [file('a.pdf')]);
     q.requestCancel(item.id);
@@ -233,7 +242,10 @@ describe('cancellation + pause at safe boundaries', () => {
           }),
         ],
       ]),
-      deliver: async (arts) => arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
     });
     const item = q.enqueue([{ operationId: 'slow', options: {} }], [file('a.pdf')]);
     void q.pump();
@@ -248,7 +260,7 @@ describe('cancellation + pause at safe boundaries', () => {
     expect(item.deliveredIds.size).toBe(0);
   });
 
-  it('pause between steps, resume completes (slot kept while paused)', async () => {
+  it('pause between steps releases the slot; resume re-queues and completes', async () => {
     const step1 = deferred<void>();
     const q = new BatchQueue({
       registry: new Map([
@@ -258,7 +270,10 @@ describe('cancellation + pause at safe boundaries', () => {
         })],
         ['two', op('two', { in: 'one', out: 'one' })],
       ]),
-      deliver: async (arts) => arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
     });
     const item = q.enqueue(
       [
@@ -297,7 +312,10 @@ describe('one heavy slot', () => {
       });
     const q = new BatchQueue({
       registry: new Map([['heavy', mk()]]),
-      deliver: async (arts) => arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
     });
     const i1 = q.enqueue([{ operationId: 'heavy', options: {} }], [file('a.pdf')]);
     const i2 = q.enqueue([{ operationId: 'heavy', options: {} }], [file('b.pdf')]);
@@ -317,8 +335,10 @@ describe('one heavy slot', () => {
 
 describe('multi-item scheduling (review fix 2026-11-14)', () => {
   it('starts queued items automatically when the slot frees', async () => {
-    const deliver = async (arts: OutputArtifact[]) =>
-      arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' }));
+    const deliver = async (arts: OutputArtifact[]) => ({
+      entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      overall: 'complete',
+    });
     const q = new BatchQueue({
       registry: new Map([['x', op('x', { in: 'one', out: 'one' })]]),
       deliver,
@@ -337,8 +357,10 @@ describe('multi-item scheduling (review fix 2026-11-14)', () => {
 describe('awaitInput checkpoint (parked, review fix 2026-11-14)', () => {
   it('parks the executor; resume() completes the run to succeeded', async () => {
     const gate = deferred<void>();
-    const deliver = async (arts: OutputArtifact[]) =>
-      arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' }));
+    const deliver = async (arts: OutputArtifact[]) => ({
+      entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      overall: 'complete',
+    });
     const q = new BatchQueue({
       registry: new Map([
         [
@@ -367,8 +389,10 @@ describe('awaitInput checkpoint (parked, review fix 2026-11-14)', () => {
   });
 
   it('cancel during awaiting-input rejects the parked executor and lands cancelled', async () => {
-    const deliver = async (arts: OutputArtifact[]) =>
-      arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' }));
+    const deliver = async (arts: OutputArtifact[]) => ({
+      entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+      overall: 'complete',
+    });
     const q = new BatchQueue({
       registry: new Map([
         [
@@ -553,4 +577,117 @@ describe('phase-4 queue adapters (real registry, real engine)', () => {
       }
     },
   );
+});
+
+describe('v0.13 pause / cancel / release (audit P2-1..P2-5)', () => {
+  it('pause before delivery releases the slot; resume re-queues and delivers ONCE', async () => {
+    const deliveries: string[] = [];
+    const gate = deferred<void>();
+    const slow = op('slow', { in: 'one', out: 'one' }, async () => {
+      await gate.promise;
+      return [artifact('slow-out')];
+    });
+    const q = new BatchQueue({
+      registry: new Map([
+        ['slow', slow],
+        ['x', op('x', { in: 'one', out: 'one' })],
+      ]),
+      deliver: async (arts) => {
+        for (const a of arts) deliveries.push(a.artifactId);
+        return {
+          entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+          overall: 'complete',
+        };
+      },
+    });
+    const a = q.enqueue([{ operationId: 'slow', options: {} }], [file('a.pdf')]);
+    const b = q.enqueue([{ operationId: 'x', options: {} }], [file('b.pdf')]);
+    void q.pump();
+    await settle();
+    q.requestPause(a.id);
+    gate.resolve();
+    await settle();
+    await settle();
+    expect(a.state).toBe('paused');
+    expect(deliveries).not.toContain('slow-out'); // paused BEFORE its delivery
+    expect(b.state).toBe('succeeded'); // slot released -> next item ran
+    q.resume(a.id);
+    await settle();
+    await settle();
+    expect(a.state).toBe('succeeded');
+    expect(deliveries.filter((id) => id === 'slow-out')).toHaveLength(1); // exactly once
+  });
+
+  it('a cancelled picker is NOT a failure: item pauses with no error', async () => {
+    const q = new BatchQueue({
+      registry: new Map([['x', op('x', { in: 'one', out: 'one' })]]),
+      deliver: async () => ({ entries: [], overall: 'cancelled' }),
+    });
+    const item = q.enqueue([{ operationId: 'x', options: {} }], [file('a.pdf')]);
+    void q.pump();
+    await settle();
+    await settle();
+    expect(item.state).toBe('paused');
+    expect(item.error).toBeUndefined();
+    expect(item.errorKey).toBeUndefined();
+    expect(item.progress).toBeLessThan(1);
+  });
+
+  it('delivered artifact bytes are released (filename/mime/id stay)', async () => {
+    const q = new BatchQueue({
+      registry: new Map([['x', op('x', { in: 'one', out: 'one' })]]),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
+    });
+    const item = q.enqueue([{ operationId: 'x', options: {} }], [file('a.pdf')]);
+    void q.pump();
+    await settle();
+    await settle();
+    expect(item.state).toBe('succeeded');
+    expect(item.artifacts[0]!.bytes.byteLength).toBe(0);
+    expect(item.artifacts[0]!.filename).toBe('x-out.pdf');
+    expect(item.deliveredIds.has('x-out')).toBe(true);
+  });
+
+  it('onChange fires on every transition (Settings unlock relies on it)', async () => {
+    let calls = 0;
+    const q = new BatchQueue({
+      registry: new Map([['x', op('x', { in: 'one', out: 'one' })]]),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    q.enqueue([{ operationId: 'x', options: {} }], [file('a.pdf')]);
+    void q.pump();
+    await settle();
+    await settle();
+    expect(calls).toBeGreaterThanOrEqual(2); // running, succeeded
+  });
+
+  it('a locked-file executor surfaces the translated queue error key', async () => {
+    const locked = op('locked', { in: 'one', out: 'one' }, async () => {
+      const err = new Error('pdftoolkit: PDF is encrypted (locked)');
+      err.name = 'PdfLockedError';
+      throw err;
+    });
+    const q = new BatchQueue({
+      registry: new Map([['locked', locked]]),
+      deliver: async (arts) => ({
+        entries: arts.map((a) => ({ artifactId: a.artifactId, status: 'saved' })),
+        overall: 'complete',
+      }),
+    });
+    const item = q.enqueue([{ operationId: 'locked', options: {} }], [file('a.pdf')]);
+    void q.pump();
+    await settle();
+    await settle();
+    expect(item.state).toBe('failed');
+    expect(item.errorKey).toBe('queue.err_locked');
+  });
 });

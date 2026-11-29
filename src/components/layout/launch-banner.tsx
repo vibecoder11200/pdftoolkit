@@ -27,9 +27,11 @@ export function LaunchBanner() {
   const [count, setCount] = useState(0);
   const [desktopDragging, setDesktopDragging] = useState(false);
   const pathnameRef = useRef(location.pathname);
+  // Keep the ref CURRENT during render: callbacks registered once must read the
+  // latest route without the old one-tick effect window (v0.13 P3-7).
+  pathnameRef.current = location.pathname;
 
   useEffect(() => {
-    pathnameRef.current = location.pathname;
     // Arriving home resolves the banner either way: the sheet takes over the
     // parked files, so the banner would only duplicate the call to act.
     if (location.pathname === '/') setCount(0);

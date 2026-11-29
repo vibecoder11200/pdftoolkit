@@ -18,6 +18,7 @@ import {
   redactCensus,
   redactFinalize,
   redactRasterScale,
+  redactVectorProbe,
   type RedactRect,
 } from '../src/engine/pdf-lib';
 import { deflateSync } from 'node:zlib';
@@ -490,3 +491,42 @@ async function renderPageWithRects(bytes: Uint8Array, p1: number, rects: RedactR
   await task.destroy();
   return new Uint8Array(jpeg);
 }
+
+describe('v0.13 vector escalation + /Thumb (audit P1-4)', () => {
+  const fixture = () =>
+    new Uint8Array(readFileSync(join(ROOT, 'tests', 'fixtures', 'fixture-vector-secret.pdf')));
+  // Visual-space mark box (page 595x842, /Rotate 0): 100..300 x 700..760.
+  const RECT = { x: 100, y: 700, w: 200, h: 60 };
+
+  it('probe flags every vector/inline variant on a marked page', async () => {
+    for (const page of [1, 2, 3, 4, 5]) {
+      const r = await redactVectorProbe(fixture(), [{ page, rects: [RECT] }]);
+      expect(r.vectorPages, `page ${page}`).toContain(page);
+    }
+  });
+
+  it('probe keeps a clean text-only page unflagged (over-refusal guard)', async () => {
+    const r = await redactVectorProbe(fixture(), [{ page: 7, rects: [RECT] }]);
+    expect(r.vectorPages).toEqual([]);
+  });
+
+  it('probe ignores a mark that misses the paint', async () => {
+    const r = await redactVectorProbe(fixture(), [
+      { page: 1, rects: [{ x: 10, y: 10, w: 40, h: 20 }] },
+    ]);
+    expect(r.vectorPages).toEqual([]);
+  });
+
+  it('finalize strips /Thumb from every page; the marker never survives', async () => {
+    const out = await redactFinalize(fixture(), {
+      secrets: ['VECTOR-THUMB-SECRET'],
+      surgical: [{ page: 6, rects: [RECT] }],
+    });
+    const doc = await PDFDocument.load(out.bytes);
+    for (const page of doc.getPages()) {
+      expect(page.node.get(PDFName.of('Thumb'))).toBeUndefined();
+      expect(page.node.get(PDFName.of('PieceInfo'))).toBeUndefined();
+    }
+    expect(Buffer.from(out.bytes).includes(Buffer.from('VECTOR-THUMB-SECRET'))).toBe(false);
+  });
+});
